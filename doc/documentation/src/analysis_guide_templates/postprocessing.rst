@@ -47,6 +47,12 @@ The volume average over a part of the body, for example a whole RVE, then follow
 
    \bar{\sigma} = \frac{\sum_e \bar{\sigma}_e V_e}{\sum_e V_e}.
 
+With ``STRESS_STRAIN_GAUSS_POINTS``, the stress and strain at the Gauss points are written to a second output
+(``<output name>-structure-gauss-points.pvd``) with one point per Gauss point.
+Each point carries its reference position, its displacement, the stress and strain, the volumes
+``gauss_point_volume_reference`` and ``gauss_point_volume_current``, the id of its element and its Gauss point number.
+In ParaView, the points can be shown as a point cloud on top of the mesh.
+
 
 .. _conversiontoreadableformats:
 
