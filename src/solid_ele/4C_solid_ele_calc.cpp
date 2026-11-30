@@ -440,11 +440,12 @@ void Discret::Elements::SolidEleCalc<celltype, ElementFormulation>::calculate_st
   Core::LinAlg::SerialDenseMatrix strain_data(
       stiffness_matrix_integration_.num_points(), num_str_for_output);
 
-  // Volume of each Gauss point in the reference (column 0) and in the current (column 1)
-  // configuration. For linear kinematics, both columns hold the reference volume.
+  // Data of each Gauss point: volume in the reference (column 0) and in the current (column 1)
+  // configuration, reference position (columns 2 to 4) and displacement (columns 5 to 7). For
+  // linear kinematics, both volume columns hold the reference volume.
   const bool write_gauss_point_volumes = gauss_point_volume_io.mutable_data != nullptr;
   Core::LinAlg::SerialDenseMatrix gauss_point_volume_data(
-      write_gauss_point_volumes ? stiffness_matrix_integration_.num_points() : 0, 2);
+      write_gauss_point_volumes ? stiffness_matrix_integration_.num_points() : 0, 8);
 
   const ElementNodes<celltype> nodal_coordinates =
       evaluate_element_nodes<celltype>(ele, discretization, lm);
@@ -496,6 +497,16 @@ void Discret::Elements::SolidEleCalc<celltype, ElementFormulation>::calculate_st
                         ? integration_factor
                         : evaluate_current_gauss_point_volume(element_properties_, jacobian_mapping,
                               nodal_coordinates, stress, integration_factor);
+
+                // interpolate the nodal displacements to the Gauss point
+                const Core::LinAlg::Tensor<double, Core::FE::dim<celltype>> gp_displacement =
+                    evaluate_reference_coordinate<celltype>(
+                        nodal_coordinates.displacements, shape_functions.shapefunctions_);
+                for (int d = 0; d < Core::FE::dim<celltype>; ++d)
+                {
+                  gauss_point_volume_data(gp, 2 + d) = gp_ref_coord(d);
+                  gauss_point_volume_data(gp, 5 + d) = gp_displacement(d);
+                }
               }
             });
       });

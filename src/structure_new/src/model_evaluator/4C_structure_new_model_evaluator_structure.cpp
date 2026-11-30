@@ -1760,13 +1760,17 @@ void Solid::ModelEvaluator::Structure::determine_stress_strain()
   eval_data().set_strain_data(std::make_shared<std::vector<char>>());
   eval_data().set_plastic_strain_data(std::make_shared<std::vector<char>>());
 
-  // The elements get a buffer for their Gauss point volumes only if
-  // STRESS_STRAIN_GP_VOLUME_WEIGHTED is set.
+  // The elements get a buffer for their Gauss point volumes and positions only if
+  // STRESS_STRAIN_GP_VOLUME_WEIGHTED or STRESS_STRAIN_GAUSS_POINTS is set.
   const bool gauss_point_volumes_requested =
-      vtu_writer_ptr_ != nullptr and global_in_output()
-                                         .get_runtime_output_params()
-                                         ->get_structure_params()
-                                         ->output_stress_strain_gp_volume_weighted();
+      vtu_writer_ptr_ != nullptr and (global_in_output()
+                                             .get_runtime_output_params()
+                                             ->get_structure_params()
+                                             ->output_stress_strain_gp_volume_weighted() or
+                                         global_in_output()
+                                             .get_runtime_output_params()
+                                             ->get_structure_params()
+                                             ->output_stress_strain_gauss_points());
   eval_data().set_gauss_point_volume_data(
       gauss_point_volumes_requested ? std::make_shared<std::vector<char>>() : nullptr);
 

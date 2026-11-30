@@ -30,7 +30,8 @@ namespace Discret::Elements
     std::vector<char>& mutable_data;
   };
 
-  /// Buffer for the Gauss point volumes. A nullptr means that the volumes are not written.
+  /// Buffer for the volumes, positions and displacements of the Gauss points. A nullptr means
+  /// that they are not written.
   struct GaussPointVolumeIO
   {
     std::vector<char>* mutable_data = nullptr;
