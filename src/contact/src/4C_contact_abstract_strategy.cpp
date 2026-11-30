@@ -19,6 +19,7 @@
 #include "4C_global_data.hpp"
 #include "4C_io.hpp"
 #include "4C_io_control.hpp"
+#include "4C_io_discretization_visualization_writer_mesh.hpp"
 #include "4C_linalg_sparsematrix.hpp"
 #include "4C_linalg_utils_densematrix_communication.hpp"
 #include "4C_linalg_utils_sparse_algebra_assemble.hpp"
@@ -296,12 +297,12 @@ bool CONTACT::AbstractStrategy::is_update_of_ghosting_necessary(
  *----------------------------------------------------------------------*/
 bool CONTACT::AbstractStrategy::redistribute_contact(
     std::shared_ptr<const Core::LinAlg::Vector<double>> dis,
-    std::shared_ptr<const Core::LinAlg::Vector<double>> vel)
+    std::shared_ptr<const Core::LinAlg::Vector<double>> vel, const double dt)
 {
   bool redistributed = false;
 
   if (CONTACT::Utils::use_safe_redistribute_and_ghosting(params()))
-    redistributed = redistribute_with_safe_ghosting(*dis, *vel);
+    redistributed = redistribute_with_safe_ghosting(*dis, *vel, dt);
   else
   {
     if (Core::Communication::my_mpi_rank(get_comm()) == 0)
@@ -312,7 +313,7 @@ bool CONTACT::AbstractStrategy::redistribute_contact(
                 << "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++\n"
                 << std::endl;
     }
-    redistributed = redistribute_contact_old(dis, *vel);
+    redistributed = redistribute_contact_old(dis, *vel, dt);
   }
 
   return redistributed;
@@ -321,7 +322,8 @@ bool CONTACT::AbstractStrategy::redistribute_contact(
 /*----------------------------------------------------------------------*
  *----------------------------------------------------------------------*/
 bool CONTACT::AbstractStrategy::redistribute_with_safe_ghosting(
-    const Core::LinAlg::Vector<double>& displacement, const Core::LinAlg::Vector<double>& velocity)
+    const Core::LinAlg::Vector<double>& displacement, const Core::LinAlg::Vector<double>& velocity,
+    const double dt)
 {
   // time measurement
   Core::Communication::barrier(get_comm());
@@ -351,7 +353,7 @@ bool CONTACT::AbstractStrategy::redistribute_with_safe_ghosting(
   // Update parallel distribution and ghosting of all interfaces
   for (std::size_t i = 0; i < interfaces().size(); ++i)
     interfaces()[i]->update_parallel_layout_and_data_structures(
-        perform_rebalancing, enforce_ghosting_update, maxdof_, ivel_[i]);
+        perform_rebalancing, enforce_ghosting_update, maxdof_, ivel_[i] * dt);
 
   // Re-setup strategy to update internal map objects
   if (perform_rebalancing) setup(true, false);
@@ -372,7 +374,7 @@ bool CONTACT::AbstractStrategy::redistribute_with_safe_ghosting(
  *----------------------------------------------------------------------*/
 bool CONTACT::AbstractStrategy::redistribute_contact_old(
     std::shared_ptr<const Core::LinAlg::Vector<double>> dis,
-    const Core::LinAlg::Vector<double>& vel)
+    const Core::LinAlg::Vector<double>& vel, const double dt)
 {
   // decide whether redistribution should be applied or not
   bool first_time_step = is_first_time_step();
@@ -406,7 +408,7 @@ bool CONTACT::AbstractStrategy::redistribute_contact_old(
     interfaces()[i]->fill_complete(Global::Problem::instance()->discretization_map(),
         Global::Problem::instance()->binning_strategy_params(),
         Global::Problem::instance()->output_control_file(),
-        Global::Problem::instance()->spatial_approximation_type(), true, maxdof_, ivel_[i]);
+        Global::Problem::instance()->spatial_approximation_type(), true, maxdof_, ivel_[i] * dt);
 
     // print new parallel distribution
     if (Core::Communication::my_mpi_rank(get_comm()) == 0)
@@ -1120,52 +1122,6 @@ void CONTACT::AbstractStrategy::initialize_and_evaluate_interface()
 
   // check the parallel distribution
   check_parallel_distribution(t_start);
-
-  //**********************************************************************
-  // OVERVIEW OF PARALLEL MORTAR COUPLING STATUS
-  //**********************************************************************
-#ifdef CONTACTSTATUS
-  // total numbers per processor
-  std::vector<int> smpairs(1);
-  std::vector<int> smintpairs(1);
-  std::vector<int> intcells(1);
-
-  // add numbers of all interfaces
-  for (int i = 0; i < (int)Interfaces().size(); ++i)
-  {
-    smpairs[0] += Interfaces()[i]->SourceTargetPairs();
-    smintpairs[0] += Interfaces()[i]->SourceTargetIntPairs();
-    intcells[0] += Interfaces()[i]->IntegrationCells();
-  }
-
-  // vector containing all proc ids
-  const int numproc = Core::Communication::num_mpi_ranks(Comm());
-  std::vector<int> allproc(numproc);
-  for (int i = 0; i < numproc; ++i) allproc[i] = i;
-
-  // global numbers
-  std::vector<int> gsmpairs, gsmintpairs, gintcells;
-  Core::LinAlg::gather<int>(smpairs, gsmpairs, numproc, allproc.data(), Comm());
-  Core::LinAlg::gather<int>(smintpairs, gsmintpairs, numproc, allproc.data(), Comm());
-  Core::LinAlg::gather<int>(intcells, gintcells, numproc, allproc.data(), Comm());
-
-  // output to screen
-  if (Core::Communication::my_mpi_rank(Comm()) == 0)
-  {
-    std::cout << "--------------------------------------------------------------------------------"
-              << std::endl;
-    std::cout << std::setw(10) << "proc ID" << std::setw(16) << "# s/m pairs" << std::setw(16)
-              << "# s/m intpairs" << std::setw(16) << "# intcells" << std::endl;
-    for (int i = 0; i < numproc; ++i)
-    {
-      std::cout << std::setw(10) << i << std::setw(16) << gsmpairs[i] << std::setw(16)
-                << gsmintpairs[i] << std::setw(16) << gintcells[i] << std::endl;
-    }
-    std::cout << "--------------------------------------------------------------------------------"
-              << std::endl;
-  }
-#endif
-  //**********************************************************************
 }
 
 /*----------------------------------------------------------------------*
@@ -1331,30 +1287,6 @@ void CONTACT::AbstractStrategy::assemble_mortar()
     // assemble D-, M-matrix and g-vector, store them globally
     interface->assemble_dm(*dmatrix_, *mmatrix_);
     interface->assemble_g(*wgap_);
-
-#ifdef CONTACTFDNORMAL
-    // FD check of normal derivatives
-    std::cout << " -- CONTACTFDNORMAL- -----------------------------------" << std::endl;
-    //    Interfaces()[i]->fd_check_normal_deriv();
-    Interfaces()[i]->fd_check_normal_cpp_deriv();
-    std::cout << " -- CONTACTFDNORMAL- -----------------------------------" << std::endl;
-#endif  // #ifdef CONTACTFDNORMAL
-#ifdef CONTACTFDMORTARD
-    // FD check of Mortar matrix D derivatives
-    std::cout << " -- CONTACTFDMORTARD -----------------------------------" << std::endl;
-    dmatrix_->Complete();
-    if (dmatrix_->NormOne()) Interfaces()[i]->FDCheckMortarDDeriv();
-    dmatrix_->UnComplete();
-    std::cout << " -- CONTACTFDMORTARD -----------------------------------" << std::endl;
-#endif  // #ifdef CONTACTFDMORTARD
-#ifdef CONTACTFDMORTARM
-    // FD check of Mortar matrix M derivatives
-    std::cout << " -- CONTACTFDMORTARM -----------------------------------" << std::endl;
-    mmatrix_->Complete(*gtdofrowmap_, *gsdofrowmap_);
-    if (mmatrix_->NormOne()) Interfaces()[i]->FDCheckMortarMDeriv();
-    mmatrix_->UnComplete();
-    std::cout << " -- CONTACTFDMORTARM -----------------------------------" << std::endl;
-#endif  // #ifdef CONTACTFDMORTARM
   }
 
   // fill_complete() global Mortar matrices
@@ -1364,7 +1296,7 @@ void CONTACT::AbstractStrategy::assemble_mortar()
 
 /*----------------------------------------------------------------------*
  *----------------------------------------------------------------------*/
-void CONTACT::AbstractStrategy::evaluate_reference_state()
+void CONTACT::AbstractStrategy::evaluate_reference_state(double dt)
 {
   // flag for initialization of contact with nodal gaps
   const bool initcontactbygap = params().get<bool>("INITCONTACTBYGAP");
@@ -1634,11 +1566,9 @@ void CONTACT::AbstractStrategy::store_nodal_quantities(Mortar::StrategyBase::Qua
           }
           case Mortar::StrategyBase::lmupdate:
           {
-#ifndef CONTACTPSEUDO2D
             // throw a FOUR_C_THROW if node is Active and DBC
             if (cnode->is_dbc() && cnode->active())
               FOUR_C_THROW("Source node {} is active AND carries D.B.C.s!", cnode->id());
-#endif  // #ifndef CONTACTPSEUDO2D
 
             // store updated LM into node
             cnode->mo_data().lm()[dof] = vectorinterface->local_values_as_span()[locindex[dof]];
@@ -1819,7 +1749,8 @@ void CONTACT::AbstractStrategy::store_to_old(Mortar::StrategyBase::QuantityType 
 /*----------------------------------------------------------------------*
  |  Update and output contact at end of time step             popp 06/09|
  *----------------------------------------------------------------------*/
-void CONTACT::AbstractStrategy::update(std::shared_ptr<const Core::LinAlg::Vector<double>> dis)
+void CONTACT::AbstractStrategy::update(std::shared_ptr<const Core::LinAlg::Vector<double>> dis,
+    const double dt, const double total_time)
 {
   // store Lagrange multipliers, D and M
   // (we need this for interpolation of the next generalized mid-point)
@@ -2226,6 +2157,92 @@ void CONTACT::AbstractStrategy::print(std::ostream& os) const
     std::cout << *(interface);
   }
   Core::Communication::barrier(get_comm());
+}
+
+void CONTACT::AbstractStrategy::append_runtime_output(
+    Core::IO::DiscretizationVisualizationWriterMesh& writer) const
+{
+  // evaluate active set and slip set
+  // TODO as soon as true int vectors are supported this should be changed to an int vector
+  Core::LinAlg::Vector<double> activeset(*active_row_nodes(), true);
+  activeset.put_scalar(1.0);
+  if (is_friction())
+  {
+    Core::LinAlg::Vector<double> slipset(*slip_row_nodes(), true);
+    slipset.put_scalar(1.0);
+    Core::LinAlg::Vector<double> slipsetexp(*active_row_nodes(), true);
+    Core::LinAlg::export_to(slipset, slipsetexp);
+    activeset.update(1.0, slipsetexp, 1.0);
+  }
+
+  // export to problem node row map
+  auto problemnodes = problem_nodes();
+  auto activesetexp = Core::LinAlg::Vector<double>(*problemnodes, true);
+  Core::LinAlg::export_to(activeset, activesetexp);
+
+  if (wear_both_discrete())
+  {
+    Core::LinAlg::Vector<double> mactiveset(*target_active_nodes(), true);
+    mactiveset.put_scalar(1.0);
+    Core::LinAlg::Vector<double> slipset(*target_slip_nodes(), true);
+    slipset.put_scalar(1.0);
+    Core::LinAlg::Vector<double> slipsetexp(*target_active_nodes(), true);
+    Core::LinAlg::export_to(slipset, slipsetexp);
+    mactiveset.update(1.0, slipsetexp, 1.0);
+
+    Core::LinAlg::Vector<double> mactivesetexp(*problemnodes, true);
+    Core::LinAlg::export_to(mactiveset, mactivesetexp);
+    activesetexp.update(1.0, mactivesetexp, 1.0);
+  }
+
+  writer.append_result_data_vector_with_context(
+      activesetexp, Core::IO::OutputEntity::node, {"activeset"});
+
+  // contact tractions
+  // export to problem dof row map
+  auto problemdofs = problem_dofs();
+
+  // normal direction
+  auto normal_traction = contact_normal_traction();
+  auto normal_traction_exported = Core::LinAlg::Vector<double>(*problemdofs, true);
+  Core::LinAlg::export_to(*normal_traction, normal_traction_exported);
+
+  // tangential plane
+  auto tangential_traction = contact_tangential_traction();
+  auto tangential_traction_exported = Core::LinAlg::Vector<double>(*problemdofs, true);
+  Core::LinAlg::export_to(*tangential_traction, tangential_traction_exported);
+
+  // write to output
+  // contact tractions in normal and tangential direction
+  {
+    std::vector<std::optional<std::string>> context(n_dim(), "normal_contact_traction");
+    writer.append_result_data_vector_with_context(
+        normal_traction_exported, Core::IO::OutputEntity::dof, context);
+  }
+  {
+    std::vector<std::optional<std::string>> context(n_dim(), "tangential_contact_traction");
+    writer.append_result_data_vector_with_context(
+        tangential_traction_exported, Core::IO::OutputEntity::dof, context);
+  }
+
+  if (auto gaps = contact_wgap(); gaps != nullptr)
+  {
+    auto gapsexp = Core::LinAlg::Vector<double>(*problemnodes, true);
+    Core::LinAlg::export_to(*gaps, gapsexp);
+    writer.append_result_data_vector_with_context(gapsexp, Core::IO::OutputEntity::node, {"gap"});
+  }
+
+  // wear with internal state variable approach
+  if (weighted_wear())
+  {
+    auto wearoutput = contact_wear();
+    auto wearoutputexp = Core::LinAlg::Vector<double>(*problemdofs, true);
+    Core::LinAlg::export_to(*wearoutput, wearoutputexp);
+
+    std::vector<std::optional<std::string>> context(n_dim(), "wear");
+    writer.append_result_data_vector_with_context(
+        wearoutputexp, Core::IO::OutputEntity::dof, context);
+  }
 }
 
 /*----------------------------------------------------------------------*

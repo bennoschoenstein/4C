@@ -14,7 +14,6 @@
 #include "4C_linalg_map.hpp"
 #include "4C_linalg_vector.hpp"
 #include "4C_mortar_interface.hpp"
-#include "4C_solver_nonlin_nox_constraint_interface_preconditioner.hpp"
 #include "4C_utils_parameter_list.fwd.hpp"
 
 #include <memory>
@@ -86,17 +85,11 @@ namespace Mortar
     double& alpha_f() { return alphaf_; }
     const double& alpha_f() const { return alphaf_; }
 
-    /// get the (dynamic) time integration type
-    inline Solid::DynamicType get_dyn_type() const { return dyntype_; }
-
     /// return dynamic time integration parameter
     inline double get_dyn_parameter_n() const { return dynparam_n_; }
 
     /// set dynamic time integration parameter
     inline void set_dyn_parameter_n(const double dynparamN) { dynparam_n_ = dynparamN; }
-
-    /// set the (dynamic) time integration type
-    inline void set_dyn_type(Solid::DynamicType dyntype) { dyntype_ = dyntype; }
 
     //! Return flag indicating parallel redistribution status
     bool& is_par_redist() { return parredist_; }
@@ -138,9 +131,6 @@ namespace Mortar
     //! Current used system type
     CONTACT::SystemType systype_;
 
-    //! time integration type
-    Solid::DynamicType dyntype_;
-
     //! time integration parameter for the contributions of the old/previous time step
     double dynparam_n_;
   };
@@ -153,7 +143,7 @@ namespace Mortar
   subclass defining the concrete algorithmic steps.
 
   */
-  class StrategyBase : public NOX::Nln::CONSTRAINT::Interface::Preconditioner
+  class StrategyBase
   {
    public:
     //! @name Enums and Friends
@@ -201,6 +191,8 @@ namespace Mortar
         const Teuchos::ParameterList& params, const int spatialDim, const MPI_Comm& comm,
         const double alphaf, const int maxdof);
 
+    virtual ~StrategyBase() = default;
+
     //! @name Access methods
     //! @{
     //! Get parameter list
@@ -227,7 +219,7 @@ namespace Mortar
     //@}
 
     /// Set the time integration information
-    void set_time_integration_info(const double time_fac, const Solid::DynamicType dyntype);
+    void set_time_integration_info(const double time_fac);
 
     //! @name Purely virtual functions
 
@@ -273,7 +265,7 @@ namespace Mortar
         std::shared_ptr<Core::LinAlg::Vector<double>> dis) = 0;
     virtual std::shared_ptr<Core::LinAlg::SparseMatrix> evaluate_normals(
         std::shared_ptr<Core::LinAlg::Vector<double>> dis) = 0;
-    virtual void evaluate_reference_state() = 0;
+    virtual void evaluate_reference_state(double dt) = 0;
     virtual void evaluate_relative_movement() = 0;
     virtual void predict_relative_movement() = 0;
     virtual bool is_friction() const = 0;
@@ -313,7 +305,7 @@ namespace Mortar
     virtual void print_active_set() const = 0;
     virtual void recover(std::shared_ptr<Core::LinAlg::Vector<double>> disi) = 0;
     virtual bool redistribute_contact(std::shared_ptr<const Core::LinAlg::Vector<double>> dis,
-        std::shared_ptr<const Core::LinAlg::Vector<double>> vel) = 0;
+        std::shared_ptr<const Core::LinAlg::Vector<double>> vel, double dt) = 0;
     virtual void redistribute_meshtying() = 0;
     virtual void reset_active_set() = 0;
     virtual void reset_penalty() = 0;
@@ -336,7 +328,8 @@ namespace Mortar
     virtual void store_dirichlet_status(
         std::shared_ptr<const Core::LinAlg::MapExtractor> dbcmaps) = 0;
     virtual void store_nodal_quantities(Mortar::StrategyBase::QuantityType type) = 0;
-    virtual void update(std::shared_ptr<const Core::LinAlg::Vector<double>> dis) = 0;
+    virtual void update(
+        std::shared_ptr<const Core::LinAlg::Vector<double>> dis, double dt, double total_time) = 0;
     virtual void update_active_set() = 0;
     virtual void update_active_set_semi_smooth(const bool firstStepPredictor = false) = 0;
     virtual void update_uzawa_augmented_lagrange() = 0;
@@ -376,11 +369,7 @@ namespace Mortar
     virtual std::shared_ptr<const Core::LinAlg::Map> target_active_nodes() const { return nullptr; }
 
     // constraint preconditioner functions
-    bool is_saddle_point_system() const override = 0;
-    bool is_condensed_system() const override = 0;
     virtual bool is_penalty() const = 0;
-    void fill_maps_for_preconditioner(
-        std::vector<Teuchos::RCP<Core::LinAlg::Map>>& maps) const override = 0;
     //@}
 
    private:

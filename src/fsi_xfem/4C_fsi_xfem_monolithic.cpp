@@ -381,6 +381,9 @@ void FSI::MonolithicXFEM::setup_system()
     Initialise XFSI-systemmatrix_
    ----------------------------------------------------------------------*/
   create_system_matrix();
+
+  // setup contact flags for the monolithic poro algorithm
+  if (structure_poro()->is_poro()) structure_poro()->poro_field()->setup_poro_contact_flags();
 }
 
 /*----------------------------------------------------------------------*
@@ -2300,7 +2303,7 @@ void FSI::MonolithicXFEM::linear_solve()
   // TODO: can we do this?!
   // reset the solver (frees the pointer to the Core::LinAlg:: matrix and vectors
   // also!) std::cout << "reset the solver" << std::endl;
-  solver_->reset();
+  solver_->hard_reset();
 
   //---------------------------------------------
   // permute the increment and rhs vector back to the reference configuration w.r.t which iterinc_

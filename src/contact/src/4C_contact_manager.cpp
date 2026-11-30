@@ -808,11 +808,6 @@ bool CONTACT::Manager::read_and_check_input(Teuchos::ParameterList& cparams) con
   // *********************************************************************
   // warnings
   // *********************************************************************
-  if (mortar.get<double>("SEARCH_PARAM") == 0.0 &&
-      Core::Communication::my_mpi_rank(get_comm()) == 0)
-    std::cout << ("Warning: Contact search called without inflation of bounding volumes\n")
-              << std::endl;
-
   if (Teuchos::getIntegralValue<Wear::WearSide>(wearlist, "WEAR_SIDE") != Wear::wear_source)
     std::cout << ("\n \n Warning: Contact with both-sided wear is still experimental !")
               << std::endl;
@@ -1074,79 +1069,6 @@ bool CONTACT::Manager::read_and_check_input(Teuchos::ParameterList& cparams) con
   cparams.setParameters(contact);
   cparams.setParameters(wearlist);
   cparams.setParameters(tsic);
-
-
-  switch (problemtype)
-  {
-    case Core::ProblemType::tsi:
-    {
-      const double timestep =
-          Global::Problem::instance()->tsi_dynamic_params().get<double>("TIMESTEP");
-
-      cparams.set<double>("TIMESTEP", timestep);
-
-      break;
-    }
-    case Core::ProblemType::structure:
-    {
-      const double timestep = stru.get<double>("TIMESTEP");
-
-      cparams.set<double>("TIMESTEP", timestep);
-      break;
-    }
-    case Core::ProblemType::poroelast:
-    case Core::ProblemType::poroscatra:
-    {
-      const Teuchos::ParameterList& porodyn =
-          Global::Problem::instance()->poroelast_dynamic_params();
-      const double timestep = porodyn.get<double>("TIMESTEP");
-
-      cparams.set<double>("TIMESTEP", timestep);
-      break;
-    }
-    case Core::ProblemType::ssi:
-    {
-      const Teuchos::ParameterList& ssi = Global::Problem::instance()->ssi_control_params();
-      const double timestep = ssi.get<double>("TIMESTEP");
-
-      cparams.set<double>("TIMESTEP", timestep);
-      break;
-    }
-    case Core::ProblemType::fsi:
-    {
-      const Teuchos::ParameterList& fsi = Global::Problem::instance()->fsi_dynamic_params();
-      const double timestep = fsi.get<double>("TIMESTEP");
-
-      cparams.set<double>("TIMESTEP", timestep);
-
-      break;
-    }
-    case Core::ProblemType::fsi_xfem:
-    {
-      const Teuchos::ParameterList& fsi_xfem = Global::Problem::instance()->fluid_dynamic_params();
-      const double timestep = fsi_xfem.get<double>("TIMESTEP");
-
-      cparams.set<double>("TIMESTEP", timestep);
-
-      break;
-    }
-
-    case Core::ProblemType::fpsi:
-    case Core::ProblemType::fpsi_xfem:
-    {
-      const Teuchos::ParameterList& fpsi = Global::Problem::instance()->fpsi_dynamic_params();
-      const double timestep = fpsi.get<double>("TIMESTEP");
-
-      cparams.set<double>("TIMESTEP", timestep);
-
-      break;
-    }
-
-    default:
-      FOUR_C_THROW("Problem type {} not implemented for old contact formulation!",
-          EnumTools::enum_name(problemtype));
-  }
-
 
   // *********************************************************************
   // NURBS contact

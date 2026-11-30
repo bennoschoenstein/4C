@@ -12,6 +12,7 @@
 
 #include "4C_fem_general_element.hpp"
 #include "4C_fem_general_elementtype.hpp"
+#include "4C_geometric_search_bounding_volume.hpp"
 #include "4C_linalg_fixedsizematrix.hpp"
 #include "4C_linalg_serialdensematrix.hpp"
 #include "4C_linalg_serialdensevector.hpp"
@@ -722,11 +723,6 @@ namespace Mortar
         const double* xi, int& i, Core::LinAlg::SerialDenseMatrix& elens) const;
 
     /*!
-    \brief Compute averaged nodal normal at local coordinate xi
-    */
-    virtual double compute_averaged_unit_normal_at_xi(const double* xi, double* n) const;
-
-    /*!
     \brief Compute unit element normal at local coordinate xi
            This function is a real stand-alone function to be called
            for a CElement in order to compute a unit normal at any point.
@@ -788,6 +784,10 @@ namespace Mortar
               static_cast<const Node*>(nodes()[node])->uold()[direction]);
 #endif
     }
+
+    //! \brief Helper function for bounding volume generation for mortar elements
+    Core::GeometricSearch::BoundingVolume create_bounding_volume(
+        double inflation, bool include_auxiliary_position) const;
 
     /*!
     \brief Get nodal spatial coords from previous time step of current element
@@ -927,6 +927,11 @@ namespace Mortar
       return evaluate2nd_deriv_shape(xi, sdm_secderiv, valdim);
     }
 
+    //! \brief Evaluate the squared error of the discretized lagrange multiplier against a known
+    //! solution
+    [[nodiscard]] double evaluate_lagrange_multiplier_error_squared(
+        const Teuchos::ParameterList& params) const;
+
     /*!
     \brief Compute directional derivative of dual shape functions
 
@@ -1064,12 +1069,6 @@ namespace Mortar
     virtual double& trace_he() { return traceHE_; }
 
     /*!
-    \brief Estimated mesh size and thermal conductivity h/K via Eigenvalues of the trace inequality.
-           For Nitsche contact formulations
-      */
-    virtual double& trace_h_cond() { return traceHCond_; }
-
-    /*!
     \brief Get Nitsche data container
       */
     virtual Mortar::ElementNitscheContainer& get_nitsche_container();
@@ -1093,8 +1092,6 @@ namespace Mortar
 
     // approximation of mesh size and stiffness from inverse trace inequality (h/E)
     double traceHE_;
-    // approximation of mesh size and stiffness from inverse trace inequality (h/conductivity)
-    double traceHCond_;
 
     // data container for element matrices in Nitsche contact
     std::shared_ptr<Mortar::ElementNitscheContainer> nitsche_container_;

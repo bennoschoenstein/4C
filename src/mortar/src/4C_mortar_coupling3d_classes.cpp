@@ -9,6 +9,7 @@
 
 #include "4C_fem_discretization.hpp"
 #include "4C_fem_general_node.hpp"
+#include "4C_fem_geometry_element_volume.hpp"
 #include "4C_linalg_serialdensematrix.hpp"
 #include "4C_linalg_serialdensevector.hpp"
 #include "4C_mortar_coupling3d.hpp"
@@ -16,6 +17,8 @@
 #include "4C_mortar_element.hpp"
 #include "4C_mortar_integrator.hpp"
 #include "4C_mortar_projector.hpp"
+
+#include <utility>
 
 FOUR_C_NAMESPACE_OPEN
 
@@ -62,424 +65,6 @@ Mortar::IntElement::IntElement(int lid, int id, int owner, Mortar::Element* pare
   return;
 }
 
-/*----------------------------------------------------------------------*
- |  map IntElement coords to Element coords (public)          popp 03/09|
- *----------------------------------------------------------------------*/
-bool Mortar::IntElement::map_to_parent(const double* xi, double* parxi)
-{
-  // outdated (popp 05/2016)
-  // - affine mapping is only correct for undistorted planar elements
-  // - in general we need nonlinear projection procedure
-  FOUR_C_THROW("MapToParent() function is outdated");
-
-  // *********************************************************************
-  // do mapping for given IntElement and Element
-  // *********************************************************** quad9 ***
-  if (par_shape() == Core::FE::CellType::quad9)
-  {
-    // do mapping according to sub-element id
-    switch (lid())
-    {
-      case 0:
-      {
-        parxi[0] = 0.5 * xi[0] - 0.5;
-        parxi[1] = 0.5 * xi[1] - 0.5;
-        break;
-      }
-      case 1:
-      {
-        parxi[0] = 0.5 * xi[0] + 0.5;
-        parxi[1] = 0.5 * xi[1] - 0.5;
-        break;
-      }
-      case 2:
-      {
-        parxi[0] = 0.5 * xi[0] + 0.5;
-        parxi[1] = 0.5 * xi[1] + 0.5;
-        break;
-      }
-      case 3:
-      {
-        parxi[0] = 0.5 * xi[0] - 0.5;
-        parxi[1] = 0.5 * xi[1] + 0.5;
-        break;
-      }
-      default:
-      {
-        FOUR_C_THROW("MapToParent: Invalid local IntElement Id!");
-        break;
-      }
-    }
-  }
-  // *********************************************************** quad8 ***
-  else if (par_shape() == Core::FE::CellType::quad8)
-  {
-    // do mapping according to sub-element id
-    switch (lid())
-    {
-      case 0:
-      {
-        parxi[0] = xi[0] - 1.0;
-        parxi[1] = xi[1] - 1.0;
-        break;
-      }
-      case 1:
-      {
-        parxi[0] = -xi[1] + 1.0;
-        parxi[1] = xi[0] - 1.0;
-        break;
-      }
-      case 2:
-      {
-        parxi[0] = -xi[0] + 1.0;
-        parxi[1] = -xi[1] + 1.0;
-        break;
-      }
-      case 3:
-      {
-        parxi[0] = xi[1] - 1.0;
-        parxi[1] = -xi[0] + 1.0;
-        break;
-      }
-      case 4:
-      {
-        parxi[0] = 0.5 * xi[0] - 0.5 * xi[1];
-        parxi[1] = 0.5 * xi[0] + 0.5 * xi[1];
-        break;
-      }
-      default:
-      {
-        FOUR_C_THROW("MapToParent: Invalid local IntElement Id!");
-        break;
-      }
-    }
-  }
-  // ************************************************************ tri6 ***
-  else if (par_shape() == Core::FE::CellType::tri6)
-  {
-    // do mapping according to sub-element id
-    switch (lid())
-    {
-      case 0:
-      {
-        parxi[0] = 0.5 * xi[0];
-        parxi[1] = 0.5 * xi[1];
-        break;
-      }
-      case 1:
-      {
-        parxi[0] = 0.5 * xi[0] + 0.5;
-        parxi[1] = 0.5 * xi[1];
-        break;
-      }
-      case 2:
-      {
-        parxi[0] = 0.5 * xi[0];
-        parxi[1] = 0.5 * xi[1] + 0.5;
-        break;
-      }
-      case 3:
-      {
-        parxi[0] = -0.5 * xi[0] + 0.5;
-        parxi[1] = -0.5 * xi[1] + 0.5;
-        break;
-      }
-      default:
-      {
-        FOUR_C_THROW("MapToParent: Invalid local IntElement Id!");
-        break;
-      }
-    }
-  }
-  // *********************************************************** quad4 ***
-  else if (par_shape() == Core::FE::CellType::quad4)
-  {
-    // do mapping according to sub-element id
-    switch (lid())
-    {
-      case 0:
-      {
-        parxi[0] = xi[0];
-        parxi[1] = xi[1];
-        break;
-      }
-      default:
-      {
-        FOUR_C_THROW("MapToParent: Invalid local IntElement Id!");
-        break;
-      }
-    }
-  }
-  // ************************************************************ tri3 ***
-  else if (par_shape() == Core::FE::CellType::tri3)
-  {
-    // do mapping according to sub-element id
-    switch (lid())
-    {
-      case 0:
-      {
-        parxi[0] = xi[0];
-        parxi[1] = xi[1];
-        break;
-      }
-      default:
-      {
-        FOUR_C_THROW("MapToParent: Invalid local IntElement Id!");
-        break;
-      }
-    }
-  }
-  // ************************************************************ nurbs9 ***
-  else if (par_shape() == Core::FE::CellType::nurbs9)
-  {
-    if (lid() != 0) FOUR_C_THROW("nurbs9 should only have one integration element");
-    // TODO: There is not necessarily a constant mapping from the IntEle
-    // to the parent ele. Actually, we want to have the GP at a certain
-    // spatial location, which is determined by the integration element.
-    // However, for higher order Elements, the projection from the (bi-)
-    // linear IntEle to a distorted higher order (e.g. NURBS) ele
-    // might be more complicated. It is still to be seen, if this has
-    // a notable effect.
-    if (!rewind_)
-    {
-      parxi[0] = xi[0];
-      parxi[1] = xi[1];
-    }
-    else
-    {
-      parxi[0] = xi[1];
-      parxi[1] = xi[0];
-    }
-  }
-  // ************************************************************ nurbs9 ***
-
-  // ********************************************************* invalid ***
-  else
-    FOUR_C_THROW("MapToParent called for invalid parent element type!");
-  // *********************************************************************
-
-  return true;
-}
-
-/*----------------------------------------------------------------------*
- |  map IntElement coord derivatives to Element (public)      popp 03/09|
- *----------------------------------------------------------------------*/
-bool Mortar::IntElement::map_to_parent(const std::vector<Core::Gen::Pairedvector<int, double>>& dxi,
-    std::vector<Core::Gen::Pairedvector<int, double>>& dparxi)
-{
-  // outdated (popp 05/2016)
-  // - affine mapping is only correct for undistorted planar elements
-  // - in general we need nonlinear projection procedure
-  FOUR_C_THROW("MapToParent() function is outdated");
-
-  // map iterator
-  using CI = Core::Gen::Pairedvector<int, double>::const_iterator;
-
-  // *********************************************************************
-  // do mapping for given IntElement and Element
-  // *********************************************************** quad9 ***
-  if (par_shape() == Core::FE::CellType::quad9)
-  {
-    // do mapping according to sub-element id
-    switch (lid())
-    {
-      case 0:
-      {
-        for (CI p = dxi[0].begin(); p != dxi[0].end(); ++p)
-          dparxi[0][p->first] += 0.5 * (p->second);
-        for (CI p = dxi[1].begin(); p != dxi[1].end(); ++p)
-          dparxi[1][p->first] += 0.5 * (p->second);
-        break;
-      }
-      case 1:
-      {
-        for (CI p = dxi[0].begin(); p != dxi[0].end(); ++p)
-          dparxi[0][p->first] += 0.5 * (p->second);
-        for (CI p = dxi[1].begin(); p != dxi[1].end(); ++p)
-          dparxi[1][p->first] += 0.5 * (p->second);
-        break;
-      }
-      case 2:
-      {
-        for (CI p = dxi[0].begin(); p != dxi[0].end(); ++p)
-          dparxi[0][p->first] += 0.5 * (p->second);
-        for (CI p = dxi[1].begin(); p != dxi[1].end(); ++p)
-          dparxi[1][p->first] += 0.5 * (p->second);
-        break;
-      }
-      case 3:
-      {
-        for (CI p = dxi[0].begin(); p != dxi[0].end(); ++p)
-          dparxi[0][p->first] += 0.5 * (p->second);
-        for (CI p = dxi[1].begin(); p != dxi[1].end(); ++p)
-          dparxi[1][p->first] += 0.5 * (p->second);
-        break;
-      }
-      default:
-      {
-        FOUR_C_THROW("MapToParent: Invalid local IntElement Id!");
-        break;
-      }
-    }
-  }
-  // *********************************************************** quad8 ***
-  else if (par_shape() == Core::FE::CellType::quad8)
-  {
-    // do mapping according to sub-element id
-    switch (lid())
-    {
-      case 0:
-      {
-        for (CI p = dxi[0].begin(); p != dxi[0].end(); ++p) dparxi[0][p->first] += (p->second);
-        for (CI p = dxi[1].begin(); p != dxi[1].end(); ++p) dparxi[1][p->first] += (p->second);
-        break;
-      }
-      case 1:
-      {
-        for (CI p = dxi[0].begin(); p != dxi[0].end(); ++p) dparxi[1][p->first] += (p->second);
-        for (CI p = dxi[1].begin(); p != dxi[1].end(); ++p) dparxi[0][p->first] -= (p->second);
-        break;
-      }
-      case 2:
-      {
-        for (CI p = dxi[0].begin(); p != dxi[0].end(); ++p) dparxi[0][p->first] -= (p->second);
-        for (CI p = dxi[1].begin(); p != dxi[1].end(); ++p) dparxi[1][p->first] -= (p->second);
-        break;
-      }
-      case 3:
-      {
-        for (CI p = dxi[0].begin(); p != dxi[0].end(); ++p) dparxi[1][p->first] -= (p->second);
-        for (CI p = dxi[1].begin(); p != dxi[1].end(); ++p) dparxi[0][p->first] += (p->second);
-        break;
-      }
-      case 4:
-      {
-        for (CI p = dxi[0].begin(); p != dxi[0].end(); ++p)
-        {
-          dparxi[0][p->first] += 0.5 * (p->second);
-          dparxi[1][p->first] += 0.5 * (p->second);
-        }
-        for (CI p = dxi[1].begin(); p != dxi[1].end(); ++p)
-        {
-          dparxi[0][p->first] -= 0.5 * (p->second);
-          dparxi[1][p->first] += 0.5 * (p->second);
-        }
-        break;
-      }
-      default:
-      {
-        FOUR_C_THROW("MapToParent: Invalid local IntElement Id!");
-        break;
-      }
-    }
-  }
-  // ************************************************************ tri6 ***
-  else if (par_shape() == Core::FE::CellType::tri6)
-  {
-    // do mapping according to sub-element id
-    switch (lid())
-    {
-      case 0:
-      {
-        for (CI p = dxi[0].begin(); p != dxi[0].end(); ++p)
-          dparxi[0][p->first] += 0.5 * (p->second);
-        for (CI p = dxi[1].begin(); p != dxi[1].end(); ++p)
-          dparxi[1][p->first] += 0.5 * (p->second);
-        break;
-      }
-      case 1:
-      {
-        for (CI p = dxi[0].begin(); p != dxi[0].end(); ++p)
-          dparxi[0][p->first] += 0.5 * (p->second);
-        for (CI p = dxi[1].begin(); p != dxi[1].end(); ++p)
-          dparxi[1][p->first] += 0.5 * (p->second);
-        break;
-      }
-      case 2:
-      {
-        for (CI p = dxi[0].begin(); p != dxi[0].end(); ++p)
-          dparxi[0][p->first] += 0.5 * (p->second);
-        for (CI p = dxi[1].begin(); p != dxi[1].end(); ++p)
-          dparxi[1][p->first] += 0.5 * (p->second);
-        break;
-      }
-      case 3:
-      {
-        for (CI p = dxi[0].begin(); p != dxi[0].end(); ++p)
-          dparxi[0][p->first] -= 0.5 * (p->second);
-        for (CI p = dxi[1].begin(); p != dxi[1].end(); ++p)
-          dparxi[1][p->first] -= 0.5 * (p->second);
-        break;
-      }
-      default:
-      {
-        FOUR_C_THROW("MapToParent: Invalid local IntElement Id!");
-        break;
-      }
-    }
-  }
-  // *********************************************************** quad4 ***
-  else if (par_shape() == Core::FE::CellType::quad4)
-  {
-    // do mapping according to sub-element id
-    switch (lid())
-    {
-      case 0:
-      {
-        for (CI p = dxi[0].begin(); p != dxi[0].end(); ++p) dparxi[0][p->first] = (p->second);
-        for (CI p = dxi[1].begin(); p != dxi[1].end(); ++p) dparxi[1][p->first] = (p->second);
-        break;
-      }
-      default:
-      {
-        FOUR_C_THROW("MapToParent: Invalid local IntElement Id!");
-        break;
-      }
-    }
-  }
-  // ************************************************************ tri3 ***
-  else if (par_shape() == Core::FE::CellType::tri3)
-  {
-    // do mapping according to sub-element id
-    switch (lid())
-    {
-      case 0:
-      {
-        for (CI p = dxi[0].begin(); p != dxi[0].end(); ++p) dparxi[0][p->first] = (p->second);
-        for (CI p = dxi[1].begin(); p != dxi[1].end(); ++p) dparxi[1][p->first] = (p->second);
-        break;
-      }
-      default:
-      {
-        FOUR_C_THROW("MapToParent: Invalid local IntElement Id!");
-        break;
-      }
-    }
-  }
-  // ************************************************************ nurbs9 ***
-  else if (par_shape() == Core::FE::CellType::nurbs9)
-  {
-    if (lid() != 0) FOUR_C_THROW("nurbs9 should only have one integration element");
-    if (!rewind_)
-    {
-      for (CI p = dxi[0].begin(); p != dxi[0].end(); ++p) dparxi[0][p->first] = (p->second);
-      for (CI p = dxi[1].begin(); p != dxi[1].end(); ++p) dparxi[1][p->first] = (p->second);
-    }
-    else
-    {
-      for (CI p = dxi[1].begin(); p != dxi[1].end(); ++p) dparxi[0][p->first] = (p->second);
-      for (CI p = dxi[0].begin(); p != dxi[0].end(); ++p) dparxi[1][p->first] = (p->second);
-    }
-  }
-  // ************************************************************ nurbs9 ***
-
-  // ********************************************************* invalid ***
-  else
-    FOUR_C_THROW("MapToParent called for invalid parent element type!");
-  // *********************************************************************
-
-  return true;
-}
 
 void Mortar::IntElement::node_linearization(
     std::vector<std::vector<Core::Gen::Pairedvector<int, double>>>& nodelin) const
@@ -571,60 +156,24 @@ void Mortar::IntElement::node_linearization(
 /*----------------------------------------------------------------------*
  |  ctor (public)                                             popp 11/08|
  *----------------------------------------------------------------------*/
-Mortar::IntCell::IntCell(int id, int nvertices, Core::LinAlg::Matrix<3, 3>& coords, double* auxn,
+Mortar::IntCell::IntCell(Core::LinAlg::Matrix<3, 3>& coords, double* auxn,
     const Core::FE::CellType& shape, std::vector<Core::Gen::Pairedvector<int, double>>& linv1,
     std::vector<Core::Gen::Pairedvector<int, double>>& linv2,
     std::vector<Core::Gen::Pairedvector<int, double>>& linv3,
     std::vector<Core::Gen::Pairedvector<int, double>>& linauxn)
-    : id_(id), slaveId_(-1), masterId_(-1), nvertices_(nvertices), coords_(coords), shape_(shape)
+    : slaveId_(-1), masterId_(-1), coords_(coords), shape_(shape)
 {
-  // store auxiliary plane normal
-  for (int k = 0; k < 3; ++k) IntCell::auxn()[k] = auxn[k];
+  for (int k = 0; k < 3; ++k) auxn_[k] = auxn[k];
 
-  if (shape == Core::FE::CellType::tri3)
-  {
-    // compute area of IntCell
-    std::array<double, 3> t1 = {0.0, 0.0, 0.0};
-    std::array<double, 3> t2 = {0.0, 0.0, 0.0};
-    for (int k = 0; k < 3; ++k)
-    {
-      t1[k] = IntCell::coords()(k, 1) - IntCell::coords()(k, 0);
-      t2[k] = IntCell::coords()(k, 2) - IntCell::coords()(k, 0);
-    }
+  area_ = Core::Geo::element_volume(shape, coords);
+  FOUR_C_ASSERT_ALWAYS(std::isfinite(area_) && area_ > 0.0,
+      "The area of the integration cell has to be a finite positive value.");
 
-    std::array<double, 3> t1xt2 = {0.0, 0.0, 0.0};
-    t1xt2[0] = t1[1] * t2[2] - t1[2] * t2[1];
-    t1xt2[1] = t1[2] * t2[0] - t1[0] * t2[2];
-    t1xt2[2] = t1[0] * t2[1] - t1[1] * t2[0];
-    area_ = 0.5 * sqrt(t1xt2[0] * t1xt2[0] + t1xt2[1] * t1xt2[1] + t1xt2[2] * t1xt2[2]);
-  }
-  else if (shape == Core::FE::CellType::line2)
-  {
-    // compute length of int_line
-    std::array<double, 3> v = {0.0, 0.0, 0.0};
-    v[0] = IntCell::coords()(0, 0) - IntCell::coords()(0, 1);
-    v[1] = IntCell::coords()(1, 0) - IntCell::coords()(1, 1);
-    v[2] = IntCell::coords()(2, 0) - IntCell::coords()(2, 1);
-
-    area_ = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-    if (area_ < 1e-12)
-    {
-      std::cout << "v0 = " << IntCell::coords()(0, 0) << "  " << IntCell::coords()(1, 0) << "  "
-                << IntCell::coords()(2, 0) << std::endl;
-      std::cout << "v1 = " << IntCell::coords()(0, 1) << "  " << IntCell::coords()(1, 1) << "  "
-                << IntCell::coords()(2, 1) << std::endl;
-      FOUR_C_THROW("INTCELL has no length!");
-    }
-  }
-
-  // store vertex linearizations and auxn linearization
   linvertex_.resize(3);
   linvertex_[0] = linv1;
   linvertex_[1] = linv2;
   linvertex_[2] = linv3;  // dummy for line2
   linauxn_ = linauxn;
-
-  return;
 }
 
 
@@ -641,13 +190,13 @@ bool Mortar::IntCell::local_to_global(const double* xi, double* globcoord, int i
   {
     // collect fundamental data
     Core::LinAlg::Matrix<3, 1> val;
-    Core::LinAlg::Matrix<3, 2> deriv;
+    Core::LinAlg::Matrix<2, 3> deriv;
 
     // Evaluate shape, get nodal coords and interpolate global coords
     evaluate_shape(xi, val, deriv);
     for (int i = 0; i < 3; ++i) globcoord[i] = 0.0;
 
-    for (int i = 0; i < num_vertices(); ++i)
+    for (int i = 0; i < Core::FE::num_nodes(shape_); ++i)
     {
       if (inttype == 0)
       {
@@ -659,9 +208,9 @@ bool Mortar::IntCell::local_to_global(const double* xi, double* globcoord, int i
       else if (inttype == 1)
       {
         // use shape function derivatives xi for interpolation
-        globcoord[0] += deriv(i, 0) * coords()(0, i);
-        globcoord[1] += deriv(i, 0) * coords()(1, i);
-        globcoord[2] += deriv(i, 0) * coords()(2, i);
+        globcoord[0] += deriv(0, i) * coords()(0, i);
+        globcoord[1] += deriv(0, i) * coords()(1, i);
+        globcoord[2] += deriv(0, i) * coords()(2, i);
       }
       else if (inttype == 2)
       {
@@ -669,9 +218,9 @@ bool Mortar::IntCell::local_to_global(const double* xi, double* globcoord, int i
           FOUR_C_THROW("for line2 elements only 1 parameter space coordinate");
 
         // use shape function derivatives eta for interpolation
-        globcoord[0] += deriv(i, 1) * coords()(0, i);
-        globcoord[1] += deriv(i, 1) * coords()(1, i);
-        globcoord[2] += deriv(i, 1) * coords()(2, i);
+        globcoord[0] += deriv(1, i) * coords()(0, i);
+        globcoord[1] += deriv(1, i) * coords()(1, i);
+        globcoord[2] += deriv(1, i) * coords()(2, i);
       }
       else
         FOUR_C_THROW("Invalid interpolation type requested, only 0,1,2!");
@@ -683,53 +232,23 @@ bool Mortar::IntCell::local_to_global(const double* xi, double* globcoord, int i
 }
 
 /*----------------------------------------------------------------------*
- |  output for integration cell                              farah 01/16|
- *----------------------------------------------------------------------*/
-void Mortar::IntCell::print()
-{
-  std::cout << "Slave  ID= " << get_slave_id() << std::endl;
-  std::cout << "Master ID= " << get_master_id() << std::endl;
-  std::cout << "Coordinates for vertex 0 = " << coords()(0, 0) << " " << coords()(1, 0) << " "
-            << coords()(2, 0) << std::endl;
-  std::cout << "Coordinates for vertex 1 = " << coords()(0, 1) << " " << coords()(1, 1) << " "
-            << coords()(2, 1) << std::endl;
-  std::cout << "Coordinates for vertex 2 = " << coords()(0, 2) << " " << coords()(1, 2) << " "
-            << coords()(2, 2) << std::endl;
-
-  return;
-}
-
-
-/*----------------------------------------------------------------------*
  |  Evaluate shape functions (IntCell)                        popp 11/08|
  *----------------------------------------------------------------------*/
 bool Mortar::IntCell::evaluate_shape(
-    const double* xi, Core::LinAlg::Matrix<3, 1>& val, Core::LinAlg::Matrix<3, 2>& deriv)
+    const double* xi, Core::LinAlg::Matrix<3, 1>& val, Core::LinAlg::Matrix<2, 3>& deriv)
 {
   if (!xi) FOUR_C_THROW("evaluate_shape (IntCell) called with xi=nullptr");
 
-  // 3noded triangular element
   if (shape() == Core::FE::CellType::tri3)
   {
-    val(0) = 1.0 - xi[0] - xi[1];
-    val(1) = xi[0];
-    val(2) = xi[1];
-    deriv(0, 0) = -1.0;
-    deriv(0, 1) = -1.0;
-    deriv(1, 0) = 1.0;
-    deriv(1, 1) = 0.0;
-    deriv(2, 0) = 0.0;
-    deriv(2, 1) = 1.0;
+    Core::FE::shape_function_2d(val, xi[0], xi[1], shape());
+    Core::FE::shape_function_2d_deriv1(deriv, xi[0], xi[1], shape());
   }
   else if (shape() == Core::FE::CellType::line2)
   {
-    val(0) = 0.5 * (1 - xi[0]);
-    val(1) = 0.5 * (1 + xi[0]);
-    deriv(0, 0) = -0.5;
-    deriv(1, 0) = 0.5;
+    Core::FE::shape_function_1d(val, xi[0], shape());
+    Core::FE::shape_function_1d_deriv1(deriv, xi[0], shape());
   }
-
-  // unknown case
   else
     FOUR_C_THROW("evaluate_shape (IntCell) called for type != tri3/line2");
 
@@ -743,12 +262,10 @@ double Mortar::IntCell::jacobian()
 {
   double jac = 0.0;
 
-  // 2D linear case (2noded line element)
   if (shape() == Core::FE::CellType::tri3)
     jac = area() * 2.0;
   else if (shape() == Core::FE::CellType::line2)
     jac = area() * 0.5;
-  // unknown case
   else
     FOUR_C_THROW("Jacobian (IntCell) called for unknown ele type!");
 
@@ -908,17 +425,9 @@ void Mortar::IntCell::deriv_jacobian(Core::Gen::Pairedvector<int, double>& deriv
 /*----------------------------------------------------------------------*
  |  ctor (public)                                             popp 11/08|
  *----------------------------------------------------------------------*/
-Mortar::Vertex::Vertex(std::vector<double> coord, Vertex::VType type, std::vector<int> nodeids,
-    Vertex* next, Vertex* prev, bool intersect, bool entryexit, Vertex* neighbor, double alpha)
-    : coord_(coord),
-      type_(type),
-      nodeids_(nodeids),
-      next_(next),
-      prev_(prev),
-      intersect_(intersect),
-      entryexit_(entryexit),
-      neighbor_(neighbor),
-      alpha_(alpha)
+Mortar::Vertex::Vertex(
+    std::vector<double> coord, Vertex::VType type, std::vector<int> nodeids, Vertex* next)
+    : coord_(std::move(coord)), type_(type), nodeids_(std::move(nodeids)), next_(next)
 {
   // empty constructor body
   return;
@@ -928,15 +437,7 @@ Mortar::Vertex::Vertex(std::vector<double> coord, Vertex::VType type, std::vecto
  |  cctor (public)                                            popp 11/08|
  *----------------------------------------------------------------------*/
 Mortar::Vertex::Vertex(const Vertex& old)
-    : coord_(old.coord_),
-      type_(old.type_),
-      nodeids_(old.nodeids_),
-      next_(old.next_),
-      prev_(old.prev_),
-      intersect_(old.intersect_),
-      entryexit_(old.entryexit_),
-      neighbor_(old.neighbor_),
-      alpha_(old.alpha_)
+    : coord_(old.coord_), type_(old.type_), nodeids_(old.nodeids_), next_(old.next_)
 {
   // empty copy constructor body
   return;

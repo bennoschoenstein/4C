@@ -34,11 +34,6 @@ FSI::Nonlinear::FSIMatrixFree::FSIMatrixFree(Teuchos::ParameterList& printParams
   perturbY.init(0.0);
 }
 
-Epetra_Operator& FSI::Nonlinear::FSIMatrixFree::epetra_operator()
-{
-  FOUR_C_THROW("Not implemented");
-}
-
 void FSI::Nonlinear::FSIMatrixFree::zero() { FOUR_C_THROW("Not implemented"); }
 
 void FSI::Nonlinear::FSIMatrixFree::reset() { FOUR_C_THROW("Not implemented"); }
@@ -87,6 +82,11 @@ void FSI::Nonlinear::FSIMatrixFree::apply_dirichlet(
 
 
 const Core::LinAlg::Map& FSI::Nonlinear::FSIMatrixFree::domain_map() const
+{
+  FOUR_C_THROW("Not implemented");
+}
+
+const Core::LinAlg::Map& FSI::Nonlinear::FSIMatrixFree::range_map() const
 {
   FOUR_C_THROW("Not implemented");
 }

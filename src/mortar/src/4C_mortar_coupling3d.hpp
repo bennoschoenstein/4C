@@ -332,45 +332,6 @@ namespace Mortar
     virtual bool has_proj_status();
 
     /*!
-     \brief Compute and return area of clipping polygon (3D)
-
-     This method automatically returns the relevant(!) area of the
-     current clip polygon, depending on whether coupling is performed
-     in the auxiliary plane or in the slave parameter space.
-
-     */
-    virtual double polygon_area();
-
-    /*!
-     \brief Clipping of slave and master element (3D)
-
-     Note that PolygonClipping3D can EITHER be done in physical space (this
-     is the case when an auxiliary plane is used for 3D coupling) or in the
-     slave element parameter space (this is the case when 3D coupling is
-     performed on the slave surface without any auxiliary plane).
-
-     This method applies a polygon clipping algorithm to find the
-     polygon defined by the projection of the slave and master element
-     in the auxiliary plane (1st case) or defined by the slave element
-     itself and the projection of the master element into the slave
-     parameter space (2nd case). Of course, in the 2nd case the clipping
-     plane has the normal (0,0,1). As input variables the clipping algorithm
-     requires two sets of vertices, which define sele_ / mele_ respectively.
-     The clipping algorithm is based on doubly linked lists as data structure
-     (Greiner, G., Hormann, K. (1998), Efficient Clipping of Arbitrary
-     Polygons, ACM Transactions on Graphics, vol. 17, pp. 71-83).
-     Returns a vector of vertices defining the clipped polygon.
-
-     \param poly1list (in): vector of vertex objects for input polygon 1 (slave)
-     \param poly2list (in): vector of vertex objects for input polygon 2 (master)
-     \param respoly (out): vector of vertex objects for result polygon
-     \param tol (in): clipping tolerance for close vertices detection
-
-     */
-    virtual void polygon_clipping(std::vector<Vertex>& poly1list, std::vector<Vertex>& poly2list,
-        std::vector<Vertex>& respoly, double& tol);
-
-    /*!
      \brief Clipping of slave and master element (3D) (NEW VERSION based on convex hull)
 
      Note that PolygonClipping3D can EITHER be done in physical space (this
@@ -406,23 +367,19 @@ namespace Mortar
     virtual bool polygon_clipping_convex_hull(std::vector<Vertex>& poly1list,
         std::vector<Vertex>& poly2list, std::vector<Vertex>& respoly, double& tol);
 
-    /*!
-     \brief Projection of slave element onto aux. plane (3D)
-
-     This method projects the nodes of the given slave CElement
-     onto the auxiliary plane derived before.
-
+    /**
+     * @brief Orthogonally projects all nodes of an element onto the auxiliary plane.
+     *
+     * The auxiliary plane is defined by the center and unit normal stored in this coupling object.
+     * For every element node, a projected mortar vertex with the given vertex type and the original
+     * node ID is appended to @p projected_vertices.
+     *
+     * @param element Element whose nodes are projected.
+     * @param projected_vertices Container to which the projected vertices are appended.
+     * @param vertex_type Type assigned to the generated vertices.
      */
-    virtual bool project_slave();
-
-    /*!
-     \brief Projection of master element onto aux. plane (3D)
-
-     This method projects the nodes of the current master CElement
-     onto the auxiliary plane derived from the slave CElement before.
-
-     */
-    virtual bool project_master();
+    void project_element_onto_auxiliary_plane(Mortar::Element& element,
+        std::vector<Vertex>& projected_vertices, const Vertex::VType vertex_type);
 
     /*!
      \brief Checks roughly whether the two elements are near (3D)

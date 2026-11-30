@@ -21,6 +21,8 @@
 #include "4C_mortar_input.hpp"
 #include "4C_mortar_node.hpp"
 
+#include <map>
+
 FOUR_C_NAMESPACE_OPEN
 
 /*----------------------------------------------------------------------*
@@ -39,116 +41,9 @@ void CONTACT::TSIInterface::assemble_lin_stick(Core::LinAlg::SparseMatrix& linst
 {
   CONTACT::Interface::assemble_lin_stick(linstickLMglobal, linstickDISglobal, linstickRHSglobal);
 
-#ifdef CONSISTENTSTICK
-
-  // do the additional thermal linearizations
-  // be aware, that there is another contribution to the linDIS part, since the temperature used
-  // in the calculation of the friction coefficient may be the target side temperature, which has
-  // a displacement derivative due to the projection
-
-
-  // create map of stick nodes
-  std::shared_ptr<Core::LinAlg::Map> sticknodes =
-      Core::LinAlg::split_map(*activenodes_, *slipnodes_);
-  std::shared_ptr<Core::LinAlg::Map> stickt = Core::LinAlg::split_map(*activet_, *slipt_);
-
-  // nothing to do if no stick nodes
-  if (sticknodes->NumMyElements() == 0) return;
-
-  // information from interface contact parameter list
-  auto ftype = Teuchos::getIntegralValue<CONTACT::FrictionType>(interface_params(), "FRICTION");
-  if (ftype != CONTACT::FrictionType::coulomb) FOUR_C_THROW("only coulomb friction for CTSI");
-
-  double frcoeff_in =
-      interface_params().get<double>("FRCOEFF");  // the friction coefficient from the input
-  double cn = interface_params().get<double>("SEMI_SMOOTH_CN");
-
-  // some things that are not implemented
-  bool gp_slip = interface_params().get<bool>("GP_SLIP_INCR");
-  bool frilessfirst = interface_params().get<bool>("FRLESS_FIRST");
-  if (gp_slip || frilessfirst)
-    FOUR_C_THROW("this fancy option for the contact algorithm is not implemented for TSI");
-
-  // consistent equation is:
-  // mu(d,T)*(z_n-c_n*g)ut = 0
-
-  using CI = std::map<int, double>::const_iterator;
-  // loop over all stick nodes of the interface
-  for (int i = 0; i < sticknodes->NumMyElements(); ++i)
-  {
-    int gid = sticknodes->GID(i);
-    Core::Nodes::Node* node = idiscret_->gNode(gid);
-    if (!node) FOUR_C_THROW("Cannot find node with gid %", gid);
-    FriNode* cnode = dynamic_cast<FriNode*>(node);
-
-    if (cnode->Owner() != Core::Communication::my_mpi_rank(Comm()))
-      FOUR_C_THROW("AssembleLinStick: Node ownership inconsistency!");
-
-    const Core::LinAlg::Matrix<3, 1> n(cnode->MoData().n(), true);
-    const Core::LinAlg::Matrix<3, 1> lm(cnode->MoData().lm(), true);
-    const double lm_n = n.Dot(lm);
-    const double wgap = cnode->Data().Getg();
-    Core::LinAlg::Matrix<3, 1> txi(cnode->Data().txi(), true);
-    Core::LinAlg::Matrix<3, 1> teta(cnode->Data().teta(), true);
-    Core::LinAlg::Matrix<3, 1> jump(cnode->FriData().jump(), true);
-    double jump_txi = jump.Dot(txi);
-    double jump_teta = jump.Dot(teta);
-
-    // row number of entries
-    std::vector<int> row(Dim() - 1);
-    if (Dim() == 2)
-      FOUR_C_THROW(
-          "2-Dimensional thermo-contact not implemented 'cause there's no 2-D thermo element");
-    else if (Dim() == 3)
-    {
-      row[0] = stickt->GID(2 * i);
-      row[1] = stickt->GID(2 * i) + 1;
-    }
-    else
-      FOUR_C_THROW("AssemblelinStick: Dimension not correct");
-
-    std::map<int, double> dfrdT, dfrdD;
-    cnode->derivFrCoeffTemp(frcoeff_in, dfrdT, dfrdD);
-
-    double fac = lm_n - cn * wgap;
-    for (CI p = dfrdT.begin(); p != dfrdT.end(); ++p)
-    {
-      if (constr_direction_ == CONTACT::ConstraintDirection::xyz)
-        for (int j = 0; j < Dim(); j++)
-        {
-          linstickTEMPglobal.Assemble(
-              fac * jump_txi * p->second * txi(j), cnode->Dofs()[j], p->first);
-          linstickTEMPglobal.Assemble(
-              fac * jump_teta * p->second * teta(j), cnode->Dofs()[j], p->first);
-        }
-      else
-      {
-        linstickTEMPglobal.Assemble(fac * jump_txi * p->second, row[0], p->first);
-        linstickTEMPglobal.Assemble(fac * jump_teta * p->second, row[1], p->first);
-      }
-    }
-    for (CI p = dfrdD.begin(); p != dfrdD.end(); ++p)
-    {
-      if (constr_direction_ == CONTACT::ConstraintDirection::xyz)
-        for (int j = 0; j < Dim(); j++)
-        {
-          linstickDISglobal.Assemble(
-              fac * jump_txi * p->second * txi(j), cnode->Dofs()[j], p->first);
-          linstickDISglobal.Assemble(
-              fac * jump_teta * p->second * teta(j), cnode->Dofs()[j], p->first);
-        }
-      else
-      {
-        linstickDISglobal.Assemble(fac * jump_txi * p->second, row[0], p->first);
-        linstickDISglobal.Assemble(fac * jump_teta * p->second, row[1], p->first);
-      }
-    }
-  }
-#else
   // if we don't do the inconsistent stick linearization, it reduces to a mesh-tying
   // problem and hence it is independent of the friction coefficient and therefore
   // independent of the temperature. So do nothing here.
-#endif
 
   return;
 }
@@ -164,9 +59,6 @@ void CONTACT::TSIInterface::assemble_lin_slip(Core::LinAlg::SparseMatrix& linsli
   // a displacement derivative due to the projection
 
 
-#ifdef CONSISTENTSLIP
-  FOUR_C_THROW("CONSISTENTSLIP not implemented for CTSI");
-#endif
 
   // create map of stick nodes
   std::shared_ptr<Core::LinAlg::Map> slipnodes = slipnodes_;
@@ -183,14 +75,12 @@ void CONTACT::TSIInterface::assemble_lin_slip(Core::LinAlg::SparseMatrix& linsli
 
   double frcoeff_in =
       interface_params().get<double>("FRCOEFF");  // the friction coefficient from the input
-  double ct_input = interface_params().get<double>("SEMI_SMOOTH_CT");
-  double cn_input = interface_params().get<double>("SEMI_SMOOTH_CN");
+
+  const bool use_frictionless_first = interface_params().get<bool>("FRLESS_FIRST");
 
   // some things that are not implemented
   const bool gp_slip = interface_params().get<bool>("GP_SLIP_INCR");
-  const bool frilessfirst = interface_params().get<bool>("FRLESS_FIRST");
-  if (gp_slip || frilessfirst)
-    FOUR_C_THROW("this fancy option for the contact algorithm is not implemented for TSI");
+  FOUR_C_ASSERT_ALWAYS(not gp_slip, "GP_SLIP_INCR is not implemented for TSI contact");
 
   // consistent equation is:
   // || z_t^tr || z_t - \mu (z_n -c_n*wgap) z_t^tr = 0
@@ -206,6 +96,12 @@ void CONTACT::TSIInterface::assemble_lin_slip(Core::LinAlg::SparseMatrix& linsli
 
     if (cnode->owner() != Core::Communication::my_mpi_rank(get_comm()))
       FOUR_C_THROW("AssembleLinStick: Node ownership inconsistency!");
+
+    // If newly active nodes are considered frictionless, the base class has already assembled
+    // the frictionless tangential constraint (of zero tangential traction).
+    // That constraint does not depend on the friction coefficient, hence, no temperature
+    // linearization is required.
+    if (use_frictionless_first and not cnode->data().active_old()) continue;
 
     const Core::LinAlg::Matrix<3, 1> n(cnode->mo_data().n(), true);
     const Core::LinAlg::Matrix<3, 1> lm(cnode->mo_data().lm(), true);
@@ -237,8 +133,9 @@ void CONTACT::TSIInterface::assemble_lin_slip(Core::LinAlg::SparseMatrix& linsli
     std::map<int, double> dfrdT, dfrdD;
     cnode->deriv_fr_coeff_temp(frcoeff_in, dfrdT, dfrdD);
 
-    double cn = cn_input;
-    double ct = ct_input;
+    const int local_id = cnValues_->get_map().lid(gid);
+    const double cn = cnValues_->get_values()[local_id];
+    const double ct = ctValues_->get_values()[local_id];
 
     double fac = lm_n - cn * wgap;
     for (CI p = dfrdT.begin(); p != dfrdT.end(); ++p)
@@ -282,7 +179,7 @@ void CONTACT::TSIInterface::assemble_lin_slip(Core::LinAlg::SparseMatrix& linsli
 void CONTACT::TSIInterface::assemble_lin_conduct(Core::LinAlg::SparseMatrix& linConductDISglobal,
     Core::LinAlg::SparseMatrix& linConductTEMPglobal,
     Core::LinAlg::SparseMatrix& linConductThermoLMglobal,
-    Core::LinAlg::SparseMatrix& linConductContactLMglobal)
+    Core::LinAlg::SparseMatrix& linConductContactLMglobal, const double dt)
 {
   // nothing to do if no active contact nodes
   if (activenodes_->num_my_elements() == 0) return;
@@ -295,9 +192,9 @@ void CONTACT::TSIInterface::assemble_lin_conduct(Core::LinAlg::SparseMatrix& lin
 
   assemble_dual_mass_lumped(linConductThermoLMglobal, linConductDISglobal);
 
-  assemble_lin_dm_x(&linConductDISglobal, nullptr, -delta_bar, LinDM_Diss, activenodes_);
+  assemble_lin_dm_x(&linConductDISglobal, nullptr, -delta_bar, LinDM_Diss, activenodes_, dt);
   assemble_dm_lin_diss(
-      &linConductDISglobal, nullptr, &linConductContactLMglobal, nullptr, -delta_bar);
+      &linConductDISglobal, nullptr, &linConductContactLMglobal, nullptr, -delta_bar, dt);
 
   assemble_dm_l_mn(-beta_bar, &linConductTEMPglobal);
   assemble_lin_l_mn_dm_temp(-beta_bar, &linConductDISglobal, &linConductContactLMglobal);
@@ -385,7 +282,7 @@ void CONTACT::TSIInterface::assemble_dual_mass_lumped(
 
 void CONTACT::TSIInterface::assemble_lin_dm_x(Core::LinAlg::SparseMatrix* linD_X,
     Core::LinAlg::SparseMatrix* linM_X, const double fac, const LinDmXMode mode,
-    const std::shared_ptr<const Core::LinAlg::Map> node_rowmap)
+    const std::shared_ptr<const Core::LinAlg::Map> node_rowmap, const double dt)
 {
   // get out if there's nothing to do
   if (linD_X == nullptr && linM_X == nullptr) return;
@@ -393,7 +290,7 @@ void CONTACT::TSIInterface::assemble_lin_dm_x(Core::LinAlg::SparseMatrix* linD_X
   // no dissipation without friction
   if (!friction_ && mode == LinDM_Diss) return;
 
-  const double dt = interface_params().get<double>("TIMESTEP");
+  const bool use_frictionless_first = interface_params().get<bool>("FRLESS_FIRST");
 
   // loop over all LM source nodes (row map)
   for (int j = 0; j < node_rowmap->num_my_elements(); ++j)
@@ -416,19 +313,24 @@ void CONTACT::TSIInterface::assemble_lin_dm_x(Core::LinAlg::SparseMatrix* linD_X
         break;
       case LinDM_Diss:
       {
+        // If newly active nodes are considered frictionless,
+        // their dissipation is zero, so skip them.
+        if (use_frictionless_first and not cnode->data().active_old()) continue;
+
         CONTACT::FriNode* frnode = dynamic_cast<CONTACT::FriNode*>(cnode);
         if (frnode == nullptr)
           lm = 0.;
         else
         {
-          double dval = 1.;
-          if (cnode->mo_data().get_d().size() == 0)
-            continue;
-          else
-            cnode->mo_data().get_d()[cnode->id()];
+          if (cnode->mo_data().get_d().size() == 0) continue;
+          // diagonal entry D_jj of the D-matrix for the current source node
+          const double dval = cnode->mo_data().get_d()[cnode->id()];
+          // contact Lagrange multiplier (= negative traction)
           const Core::LinAlg::Matrix<3, 1> lmc(cnode->mo_data().lm(), true);
           const Core::LinAlg::Matrix<3, 1> n(cnode->mo_data().n(), true);
+          // weighted relative slip increment
           const Core::LinAlg::Matrix<3, 1> jump(frnode->fri_data().jump(), true);
+          // calculate frictional dissipation
           double diss = (-lmc.dot(jump) + lmc.dot(n) * jump.dot(n)) / (dt * dval);
           lm = diss;
         }
@@ -547,7 +449,7 @@ void CONTACT::TSIInterface::assemble_lin_dm_x(Core::LinAlg::SparseMatrix* linD_X
 
 void CONTACT::TSIInterface::assemble_dm_lin_diss(Core::LinAlg::SparseMatrix* d_LinDissDISP,
     Core::LinAlg::SparseMatrix* m_LinDissDISP, Core::LinAlg::SparseMatrix* d_LinDissContactLM,
-    Core::LinAlg::SparseMatrix* m_LinDissContactLM, const double fac)
+    Core::LinAlg::SparseMatrix* m_LinDissContactLM, const double fac, const double dt)
 {
   // get out if there's nothing to do
   if (d_LinDissDISP == nullptr && m_LinDissDISP == nullptr && d_LinDissContactLM == nullptr &&
@@ -560,7 +462,7 @@ void CONTACT::TSIInterface::assemble_dm_lin_diss(Core::LinAlg::SparseMatrix* d_L
   using _cim = std::map<int, double>::const_iterator;
   using _cip = Core::Gen::Pairedvector<int, double>::const_iterator;
 
-  const double dt = interface_params().get<double>("TIMESTEP");
+  const bool use_frictionless_first = interface_params().get<bool>("FRLESS_FIRST");
 
   // loop over all LM source nodes (row map)
   for (int j = 0; j < activenodes_->num_my_elements(); ++j)
@@ -572,6 +474,9 @@ void CONTACT::TSIInterface::assemble_dm_lin_diss(Core::LinAlg::SparseMatrix* d_L
     FriNode* fnode = dynamic_cast<FriNode*>(cnode);
     // if this is not a friction node, there is no dissipation so go to the next one
     if (fnode == nullptr) continue;
+    // If newly active nodes are considered frictionless,
+    // their dissipation and its derivatives are zero, so skip them.
+    if (use_frictionless_first and not cnode->data().active_old()) continue;
 
     // get nodal normal
     const Core::LinAlg::Matrix<3, 1> n(cnode->mo_data().n(), true);
@@ -605,18 +510,17 @@ void CONTACT::TSIInterface::assemble_dm_lin_diss(Core::LinAlg::SparseMatrix* d_L
       const std::vector<std::map<int, double>>& derivJump = fnode->fri_data().get_deriv_jump();
       const std::vector<Core::Gen::Pairedvector<int, double>>& derivN = cnode->data().get_deriv_n();
 
-      // calculate derivative of Dissipation *******************************
+      // calculate derivative of the dissipation with respect to nodal displacements u_k
       std::map<int, double> derivDiss;
       for (int i = 0; i < 3; ++i)
       {
-        for (_cim p = derivJump[i].begin(); p != derivJump[i].end(); ++p)
-          derivDiss[p->first] -= ((lm(i) - lm_n * n(i)) * p->second) / (dt * dval);
-        for (_cip p = derivN[i].begin(); p != derivN[i].end(); ++p)
-          derivDiss[p->first] += ((lm_n * jump(i) + jump_n * lm(i)) * p->second) / (dt * dval);
-        for (_cim p = derivD.begin(); p != derivD.end(); ++p)
-          derivDiss[p->first] +=
-              (-lm.dot(jump) + lm.dot(n) * jump.dot(n)) / (dt * dval * dval) * (-p->second);
+        for (const auto& [k, jump_wrt_uk] : derivJump[i])
+          derivDiss[k] -= ((lm_t(i)) * jump_wrt_uk) / (dt * dval);
+        for (const auto& [k, n_wrt_uk] : derivN[i])
+          derivDiss[k] += ((lm_n * jump(i) + jump_n * lm(i)) * n_wrt_uk) / (dt * dval);
       }
+      for (const auto& [k, dval_wrt_uk] : derivD)
+        derivDiss[k] += (lm.dot(jump) - lm.dot(n) * jump.dot(n)) / (dt * dval * dval) * dval_wrt_uk;
 
       // put everything together*******************************************
       /**************************************************** D-matrix ******/

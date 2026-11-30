@@ -724,10 +724,11 @@ namespace CONTACT
     @param perform_rebalancing Flag to enforce rebalancing of interface discretizations
     @param enforce_ghosting_update Flag to enforce an update of the interface ghosting
     @param maxdof Largest GID of underlying solid discretization
-    @param meanVelocity Mean velocity of this interface
+    @param mean_displacement_increment Mean displacement of this interface during one time step
     */
     void update_parallel_layout_and_data_structures(const bool perform_rebalancing,
-        const bool enforce_ghosting_update, const int maxdof, const double meanVelocity) final;
+        const bool enforce_ghosting_update, const int maxdof,
+        const double mean_displacement_increment) final;
 
     /*!
     \brief Redistribute contact interface among all procs
@@ -808,7 +809,7 @@ namespace CONTACT
     Derived version!
 
     */
-    void create_search_tree() final;
+    void create_search_tree();
 
     /*!
     \brief Initialize / reset interface for contact
@@ -841,11 +842,8 @@ namespace CONTACT
     /*!
     \brief Binary tree search algorithm for potentially coupling source /
     target pairs (element-based algorithm) including self-contact
-
-    Derived version!
-
     */
-    bool evaluate_search_binarytree() final;
+    bool evaluate_search_binarytree();
 
     /*!
     \brief Integrate Mortar matrix M and gap g on source/target overlaps
@@ -1212,55 +1210,6 @@ namespace CONTACT
     //!@{
 
     /*!
-    \brief Check normal/tangent derivatives with finite differences
-
-    */
-    void fd_check_normal_deriv();
-
-    /*!
-    \brief Check normal/tangent derivatives with finite differences
-
-    */
-    void fd_check_normal_cpp_deriv();
-
-    /*!
-    \brief Check Mortar matrix D derivatives with finite differences
-
-    */
-    void fd_check_mortar_d_deriv();
-
-    /*!
-    \brief Check Mortar matrix M derivatives with finite differences
-
-    */
-    void fd_check_mortar_m_deriv();
-
-    /*!
-    \brief Check weighted gap g derivatives with finite differences
-
-    */
-    void fd_check_gap_deriv();
-
-    /*!
-    \brief Check gap g derivatives with finite differences LTL
-
-    */
-    void fd_check_gap_deriv_ltl();
-
-    /*!
-    \brief Check jump derivatives with finite differences LTL
-
-    */
-    void fd_check_jump_deriv_ltl();
-
-    /*!
-    \brief Check alpha derivatives with finite differences (for hybrid formulation)
-
-    */
-    void fd_check_alpha_deriv();
-
-
-    /*!
     \brief Check weighted slip increment derivatives with finite differences (gp-wise calculated)
 
     */
@@ -1597,10 +1546,10 @@ namespace CONTACT
     /*!
     \brief Extend the interface ghosting while guaranteeing sufficient extension
 
-    \note The argument \c meanVelocity is just needed for contact problems that extend the
-    target-sided interface ghosting via binning.
+    \note The argument \c mean_displacement_increment is just needed for contact problems that
+    extend the target-sided interface ghosting via binning.
 
-    @param meanVelocity Mean velocity of this interface
+    @param mean_displacement_increment Mean displacement of this interface during one time step
 
     References
     ==========
@@ -1609,7 +1558,7 @@ namespace CONTACT
     Engineering with Computers, 2023, https://doi.org/10.1007/s00366-022-01779-3
 
     */
-    void extend_interface_ghosting_safely(const double meanVelocity = 0.0) final;
+    void extend_interface_ghosting_safely(const double mean_displacement_increment = 0.0) final;
 
     //! @}
 

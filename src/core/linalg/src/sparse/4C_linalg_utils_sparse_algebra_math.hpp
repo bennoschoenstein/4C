@@ -78,6 +78,9 @@ namespace Core::LinAlg
 
    \note that this is a true parallel multiplication, even in the transposed case!
 
+   \note Transposed operands are materialized before multiplication to avoid losing entries
+   in EpetraExt's distributed transpose-flag path.
+
    \note Does call complete on C upon exit by default.
 
    \param A          (in) : Matrix to multiply with B (must have Filled()==true)
@@ -86,10 +89,12 @@ namespace Core::LinAlg
    \param transB     (in) : flag indicating whether transposed of B should be used
    \param complete   (in) : flag indicating whether fill_complete should be called on C upon
                             exit, (defaults to true)
+   \param profile    (in) : output profile; defaults to the configured CRS profile
    \return Matrix product A(^T)*B(^T)
    */
-  std::unique_ptr<SparseMatrix> matrix_multiply(
-      const SparseMatrix& A, bool transA, const SparseMatrix& B, bool transB, bool complete = true);
+  std::unique_ptr<SparseMatrix> matrix_multiply(const SparseMatrix& A, bool transA,
+      const SparseMatrix& B, bool transB, bool complete = true,
+      SparseMatrix::StorageProfile profile = SparseMatrix::default_crs_storage_profile());
 
   /*!
    \brief Multiply a (transposed) sparse matrix with another (transposed): C = A(^T)*B(^T)
@@ -113,11 +118,13 @@ namespace Core::LinAlg
    \param savegraph         (in) : flag deciding on savegraph flag of C
    \param complete          (in) : flag indicating whether fill_complete should be called on C upon
                                    exit, (defaults to true)
+   \param profile           (in) : output profile; defaults to the configured CRS profile
    \return Matrix product A(^T)*B(^T)
    */
   std::unique_ptr<SparseMatrix> matrix_multiply(const SparseMatrix& A, bool transA,
       const SparseMatrix& B, bool transB, bool explicitdirichlet, bool savegraph,
-      bool complete = true);
+      bool complete = true,
+      SparseMatrix::StorageProfile profile = SparseMatrix::default_crs_storage_profile());
 
 
   /*!
@@ -181,6 +188,9 @@ namespace Core::LinAlg
 
     //! Flag indicating if the basis vectors should be orthonormalized during rank correction
     bool orthonormalize = true;
+
+    //! Storage profile of the intermediate projection; defaults to the configured CRS profile.
+    SparseMatrix::StorageProfile projection_profile = SparseMatrix::default_crs_storage_profile();
   };
 
   /**
@@ -206,7 +216,8 @@ namespace Core::LinAlg
    * @param basis   (in): Multi-vector whose columns define the basis used to construct the low-rank
    *                      correction.
    * @param options (in): Options controlling the rank correction, including the scaling factor
-   * \f$\alpha\f$ and whether the basis should be orthonormalized.
+   * \f$\alpha\f$, whether the basis should be orthonormalized, and the optional
+   * projection storage profile.
    *
    * @return A unique pointer to a new sparse matrix containing the corrected matrix
    */

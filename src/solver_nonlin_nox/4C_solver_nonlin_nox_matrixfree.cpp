@@ -93,11 +93,6 @@ NOX::Nln::MatrixFree::SparseOperatorWrapper::SparseOperatorWrapper(
 {
 }
 
-Epetra_Operator& NOX::Nln::MatrixFree::SparseOperatorWrapper::epetra_operator()
-{
-  FOUR_C_THROW("Not implemented");
-}
-
 void NOX::Nln::MatrixFree::SparseOperatorWrapper::zero() { FOUR_C_THROW("Not implemented"); }
 
 void NOX::Nln::MatrixFree::SparseOperatorWrapper::reset() { FOUR_C_THROW("Not implemented"); }
@@ -152,6 +147,11 @@ void NOX::Nln::MatrixFree::SparseOperatorWrapper::apply_dirichlet(
 }
 
 const Core::LinAlg::Map& NOX::Nln::MatrixFree::SparseOperatorWrapper::domain_map() const
+{
+  FOUR_C_THROW("Not implemented");
+}
+
+const Core::LinAlg::Map& NOX::Nln::MatrixFree::SparseOperatorWrapper::range_map() const
 {
   FOUR_C_THROW("Not implemented");
 }

@@ -7,11 +7,13 @@ on:
       - main
     paths:
       - '.github/workflows/docker_kokkosparallel.yml'
-      - 'dependencies/current/backtrace'
-      - 'dependencies/current/cmake'
-      - 'dependencies/current/dealii'
-      - 'dependencies/current/gmsh'
-      - 'dependencies/current/superlu_dist'
+      - 'dependencies/common/**'
+      - 'dependencies/current/backtrace/**'
+      - 'dependencies/current/cmake/**'
+      - 'dependencies/current/dealii/**'
+      - 'dependencies/current/gmsh/**'
+      - 'dependencies/current/superlu_dist/**'
+      - 'dependencies/current/apt_packages_ubuntu24.04.txt'
       - 'dependencies/testing/**'
       - 'dependencies/kokkosparallel/**'
       - 'docker/kokkosparallel/**'
@@ -19,7 +21,7 @@ on:
 env:
   REGISTRY: ghcr.io
   PROJECT_NAMESPACE: 4c-multiphysics
-  IMAGE_SUFFIX: dependencies-trilinos-kokkosparallel
+  IMAGE_SUFFIX: dependencies-assertions-trilinos-kokkosparallel
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -33,7 +35,7 @@ jobs:
       dependencies_hash: ${{ steps.check-docker-build-required.outputs.dependencies_hash }}
       build_docker_image: ${{ steps.check-docker-build-required.outputs.build_docker_image }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: check-docker-build-required
         uses: ./.github/actions/check_docker_build_required
         with:
@@ -56,7 +58,7 @@ jobs:
       == 'true' }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build and push image
         uses: ./.github/actions/build_dependencies
         with:
@@ -68,6 +70,7 @@ jobs:
           dependencies-hash: ${{ needs.check-if-build-dependencies-is-required.outputs.dependencies_hash
             }}
           base-image: "nvidia/cuda:12.8.1-devel-ubuntu24.04"
+          trilinos-enable-debug-assertions: "ON"
 
   tag-images-as-main:
     runs-on: ubuntu-latest
@@ -76,14 +79,14 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: compute-dependencies-hash
         uses: ./.github/actions/compute-and-check-dependencies-hash
         with:
           skip-check: 'true'
           compute-dependencies-hash-script: ./docker/kokkosparallel/compute_dependencies_hash.sh
       - name: Log in to the Container registry
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}

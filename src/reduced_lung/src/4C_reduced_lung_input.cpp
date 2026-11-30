@@ -9,7 +9,6 @@
 
 #include "4C_fem_condition_definition.hpp"
 #include "4C_io_input_spec_builders.hpp"
-#include "4C_red_airways_input.hpp"
 #include "4C_reduced_lung_input.hpp"
 #include "4C_reduced_lung_terminal_unit.hpp"
 
@@ -541,23 +540,27 @@ Core::IO::InputSpec ReducedLung::valid_parameters()
                   parameter<double>("time_increment",
                       {
                           .description = "Time increment dt.",
+                          .validator = Validators::positive<double>(),
                           .store = in_struct(&ReducedLungParameters::Dynamics::time_increment),
                       }),
                   parameter<int>("number_of_steps",
                       {
                           .description = "Number of time steps.",
+                          .validator = Validators::positive_or_zero<int>(),
                           .store = in_struct(&ReducedLungParameters::Dynamics::number_of_steps),
                       }),
                   parameter<int>("restart_every",
                       {
-                          .description = "Increment for writing restart.",
-                          .default_value = 1,
+                          .description = "Increment for writing restart data; 0 writes none.",
+                          .default_value = 0,
+                          .validator = Validators::positive_or_zero<int>(),
                           .store = in_struct(&ReducedLungParameters::Dynamics::restart_every),
                       }),
                   parameter<int>("results_every",
                       {
-                          .description = "Increment for writing solution.",
+                          .description = "Increment for writing results; 0 writes none.",
                           .default_value = 1,
+                          .validator = Validators::positive_or_zero<int>(),
                           .store = in_struct(&ReducedLungParameters::Dynamics::results_every),
                       }),
                   parameter<int>("linear_solver",
@@ -568,16 +571,19 @@ Core::IO::InputSpec ReducedLung::valid_parameters()
                       }),
                   parameter<ReducedLungParameters::NonlinearSolverType>("nonlinear_solver",
                       {
-                          .description = "Nonlinear solver workflow: Nox uses the legacy NOX "
-                                         "solver, and NewtonTree uses the serial structured-tree "
-                                         "linear solver.",
-                          .default_value = ReducedLungParameters::NonlinearSolverType::Nox,
+                          .description = "Nonlinear solver workflow. NewtonSparse assembles a "
+                                         "sparse Jacobian and solves it with linear_solver "
+                                         "(MPI-parallel). NewtonTree uses the serial "
+                                         "structured-tree linear solver and ignores "
+                                         "linear_solver.",
+                          .default_value = ReducedLungParameters::NonlinearSolverType::NewtonSparse,
                           .store = in_struct(&ReducedLungParameters::Dynamics::nonlinear_solver),
                       }),
                   parameter<int>("max_nonlinear_iterations",
                       {
                           .description = "Maximum number of nonlinear iterations.",
                           .default_value = 10,
+                          .validator = Validators::positive<int>(),
                           .store =
                               in_struct(&ReducedLungParameters::Dynamics::max_nonlinear_iterations),
                       }),
@@ -592,7 +598,9 @@ Core::IO::InputSpec ReducedLung::valid_parameters()
                   parameter<double>("nonlinear_increment_tolerance",
                       {
                           .description =
-                              "Absolute increment norm tolerance for nonlinear convergence.",
+                              "Absolute increment norm tolerance. NewtonTree uses it to detect "
+                              "stagnation. NewtonSparse converges on the residual alone and "
+                              "ignores it.",
                           .default_value = 1.0e-10,
                           .store = in_struct(
                               &ReducedLungParameters::Dynamics::nonlinear_increment_tolerance),

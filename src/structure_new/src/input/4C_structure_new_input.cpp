@@ -284,6 +284,12 @@ namespace Solid
                                 "the non-convergence and continues anyway.",
                     .default_value = DivContAct::stop}),
 
+            parameter<bool>("ALLOW_MATERIAL_TIME_STEP_REDUCTION",
+                {.description =
+                        "Reduce the time-step size according to the time_step_control "
+                        "settings when a material requests step reduction during evaluation",
+                    .default_value = false}),
+
             deprecated_selection<Solid::NonlinSolTech>("NLNSOL",
                 {
                     {"vague", soltech_vague},
@@ -641,7 +647,10 @@ namespace Solid
                                 "a function",
                     .default_value = false}),
             parameter<int>("ANALYTICAL_DISPLACEMENT_FUNCTION",
-                {.description = "function ID of the analytical solution", .default_value = -1})},
+                {.description = "function ID of the analytical solution", .default_value = -1}),
+            parameter<int>("ANALYTICAL_MESHTYING_LAGRANGE_MULTIPLIER_FUNCTION",
+                {.description = "function ID of the analytical solution", .default_value = -1}),
+        },
         {.required = false}));
     return specs;
   }
@@ -709,6 +718,29 @@ namespace Solid
     springdashpotcoupcond.add_component(parameter<int>("COUPLING"));
 
     condlist.push_back(springdashpotcoupcond);
+
+    /*--------------------------------------------------------------------*/
+    // structure domain partitioning for block preconditioning of global system matrix
+    // please note: this is currently only used in combination with meshtying interface coupling
+    // however the complete structure matrix is subdivided into blocks which necessarily must not
+    // be related to the interface coupling at all
+    {
+      // partitioning of 2D domain into 2D subdomains
+      Core::Conditions::ConditionDefinition structure_surf_partitioning(
+          "DESIGN STRUCTURE SURF CONDITIONS / PARTITIONING", "StructurePartitioning",
+          "Domain partitioning of structure field", Core::Conditions::Partitioning, false,
+          Core::Conditions::geometry_type_surface);
+
+      // partitioning of 3D domain into 3D subdomains
+      Core::Conditions::ConditionDefinition structure_vol_partitioning(
+          "DESIGN STRUCTURE VOL CONDITIONS / PARTITIONING", "StructurePartitioning",
+          "Domain partitioning of structure field", Core::Conditions::Partitioning, false,
+          Core::Conditions::geometry_type_volume);
+
+      // insert condition definitions into global list of valid condition definitions
+      condlist.emplace_back(structure_surf_partitioning);
+      condlist.emplace_back(structure_vol_partitioning);
+    }
   }
 }  // end of namespace Solid
 

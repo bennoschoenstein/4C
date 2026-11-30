@@ -75,19 +75,6 @@ namespace Mortar
     Mortar::Element* par_ele() const { return parele_; }
 
     /*!
-    \brief Affine map of IntElement coordinates to parent element
-
-    */
-    virtual bool map_to_parent(const double* xi, double* parxi);
-
-    /*!
-    \brief Affine map of IntElement coordinate derivatives to parent element
-
-    */
-    virtual bool map_to_parent(const std::vector<Core::Gen::Pairedvector<int, double>>& dxi,
-        std::vector<Core::Gen::Pairedvector<int, double>>& dparxi);
-
-    /*!
     \brief Get the linearization of the spatial position of the Nodes for this IntEle.
            For Lagrange finite elements, this is trivial, since the nodes are interpolatory.
            For NURBS elements, we generated pseudo-nodes as the corners of the parameter
@@ -142,103 +129,50 @@ namespace Mortar
   class IntCell
   {
    public:
-    /*!
-    \brief Standard constructor
-
-    Constructs an instance of this class.<br>
-    Note that this is \b not a collective call as coupling is
-    performed in parallel by individual processes.
-
-    */
-    IntCell(int id, int nvertices, Core::LinAlg::Matrix<3, 3>& coords, double* auxn,
-        const Core::FE::CellType& shape, std::vector<Core::Gen::Pairedvector<int, double>>& linv1,
+    IntCell(Core::LinAlg::Matrix<3, 3>& coords, double* auxn, const Core::FE::CellType& shape,
+        std::vector<Core::Gen::Pairedvector<int, double>>& linv1,
         std::vector<Core::Gen::Pairedvector<int, double>>& linv2,
         std::vector<Core::Gen::Pairedvector<int, double>>& linv3,
         std::vector<Core::Gen::Pairedvector<int, double>>& linauxn);
 
-    /*!
-    \brief Destructor
+    ~IntCell() = default;
 
-    */
-    virtual ~IntCell() = default;
+    IntCell operator=(const IntCell& old) = delete;
+    IntCell(const IntCell& old) = delete;
+
     //! @name Access methods
 
-    /*!
-    \brief Return ID of this intcell
-
-    */
-    const int& id() const { return id_; }
-
-    /*!
-    \brief Set slave element ID of this intcell
-
-    */
-    void set_slave_id(const int slaveid)
-    {
-      slaveId_ = slaveid;
-      return;
-    }
-
-    /*!
-    \brief Return slave element ID of this intcell
-
-    */
-    const int& get_slave_id() const
+    //! \brief Return slave element ID of this intcell
+    int get_slave_id() const
     {
       if (slaveId_ < 0) FOUR_C_THROW("Invalid slave element ID for this integration cell!");
-
       return slaveId_;
     }
 
-    /*!
-    \brief Set master element ID of this intcell
-
-    */
-    void set_master_id(const int masterid)
-    {
-      masterId_ = masterid;
-      return;
-    }
-    /*!
-    \brief Return master element ID of this intcell
-
-    */
-    const int& get_master_id() const
+    //! \brief Return master element ID of this intcell
+    int get_master_id() const
     {
       if (masterId_ < 0) FOUR_C_THROW("Invalid master element ID for this integration cell!");
-
       return masterId_;
     }
 
-    /*!
-    \brief Return number of vertices of this intcell
+    //! \brief Set slave element ID of this intcell
+    void set_slave_id(const int slaveid) { slaveId_ = slaveid; }
 
-    */
-    int num_vertices() const { return nvertices_; }
+    //! \brief Set master element ID of this intcell
+    void set_master_id(const int masterid) { masterId_ = masterid; }
 
-    /*!
-    \brief Return current area
+    //! \brief Return current area
+    double area() { return area_; }
 
-    */
-    virtual double& area() { return area_; }
+    //! \brief Return coordinates of intcell vertices
+    const Core::LinAlg::Matrix<3, 3>& coords() const { return coords_; }
 
-    /*!
-    \brief Return coordinates of intcell vertices
+    //! \brief Return normal of auxiliary plane of this intcell
+    double* auxn() { return auxn_; }
 
-    */
-    const Core::LinAlg::Matrix<3, 3>& coords() { return coords_; }
-
-    /*!
-    \brief Return normal of auxiliary plane of this intcell
-
-    */
-    virtual double* auxn() { return auxn_; }
-
-    /*!
-    \brief Get shape type of element
-
-    */
-    virtual Core::FE::CellType shape() const { return shape_; }
+    //! \brief Get shape type of element
+    Core::FE::CellType shape() const { return shape_; }
 
     /*!
     \brief Return one of the three 'DerivVertex' maps (vectors) of this node
@@ -250,25 +184,19 @@ namespace Mortar
     is addressed by an int-variable and checked internally.
 
     */
-    virtual std::vector<Core::Gen::Pairedvector<int, double>>& get_deriv_vertex(int i)
+    const auto& get_deriv_vertex(const int vertex) const
     {
-      if (shape_ == Core::FE::CellType::line2)
-      {
-        if (i < 0 || i > 1) FOUR_C_THROW("int_line has 2 vertex linearizations only!");
-        return linvertex_[i];
-      }
-      else
-      {
-        if (i < 0 || i > 2) FOUR_C_THROW("IntCell has 3 vertex linearizations only!");
-        return linvertex_[i];
-      }
+      const int number_of_vertices = Core::FE::num_nodes(shape_);
+
+      FOUR_C_ASSERT_ALWAYS(vertex >= 0 && vertex < number_of_vertices,
+          "Vertex linearization index {} is invalid for a cell with {} vertices.", vertex,
+          number_of_vertices);
+
+      return linvertex_[vertex];
     }
 
-    /*!
-    \brief Return the 'DerivAuxn' map (vector) of this intcell
-
-    */
-    virtual std::vector<Core::Gen::Pairedvector<int, double>>& get_deriv_auxn() { return linauxn_; }
+    //! \brief Return the 'DerivAuxn' map (vector) of this intcell
+    std::vector<Core::Gen::Pairedvector<int, double>>& get_deriv_auxn() { return linauxn_; }
 
     //@}
 
@@ -287,47 +215,31 @@ namespace Mortar
                             set to 2 for derivative eta usage
     \param globccord (out): interpolated global coordinates
     */
-    virtual bool local_to_global(const double* xi, double* globcoord, int inttype);
+    bool local_to_global(const double* xi, double* globcoord, int inttype);
 
-    // output functionality
-    virtual void print();
+    // !\brief Evaluate shape functions and derivatives
+    bool evaluate_shape(
+        const double* xi, Core::LinAlg::Matrix<3, 1>& val, Core::LinAlg::Matrix<2, 3>& deriv);
 
-    /*!
-    \brief Evaluate shape functions and derivatives
-
-    */
-    virtual bool evaluate_shape(
-        const double* xi, Core::LinAlg::Matrix<3, 1>& val, Core::LinAlg::Matrix<3, 2>& deriv);
-
-    /*!
-    \brief Evaluate Jacobian determinant for parameter space integration
-
-    */
-    virtual double jacobian();
+    //! \brief Evaluate Jacobian determinant for parameter space integration
+    double jacobian();
 
     /*!
     \brief Compute Jacobian determinant derivative
            Note that this is a linearization with respect to the intcell
            vertices, which themselves have to be linearized later, of course!
     */
-    virtual void deriv_jacobian(Core::Gen::Pairedvector<int, double>& derivjac);
+    void deriv_jacobian(Core::Gen::Pairedvector<int, double>& derivjac);
 
     //@}
 
    protected:
-    // don't want = operator and cctor
-    IntCell operator=(const IntCell& old);
-    IntCell(const IntCell& old);
-
-    int id_;                             // local ID of this intcell
     int slaveId_;                        // id of slave element
     int masterId_;                       // id of master element
-    int nvertices_;                      // number of vertices (always 3)
     double area_;                        // integration cell area
     Core::LinAlg::Matrix<3, 3> coords_;  // coords of cell vertices
     double auxn_[3];                     // normal of auxiliary plane (3D)
 
-    bool auxplane_;             // flag indicating coupling strategy (true = auxplane)
     Core::FE::CellType shape_;  // shape of this element (always tri3)
     std::vector<std::vector<Core::Gen::Pairedvector<int, double>>>
         linvertex_;  // derivatives of the 3 vertices
@@ -339,8 +251,8 @@ namespace Mortar
   /*!
   \brief A class representing one Vertex during the polygon clipping of
          slave and master element from the Coupling class. Besides the
-         vertex coordinates this class provides different pointers to
-         build up doubly-linked list structures.
+         vertex coordinates this class provides a pointer to the next
+         vertex on the polygon.
          Note that a Vertex can EITHER live in physical space (this is the
          case when an auxiliary plane is used for 3D coupling) or in the slave
          element parameter space (this is the case when 3D coupling is performed
@@ -372,8 +284,7 @@ namespace Mortar
     performed in parallel by individual processes.
 
     */
-    Vertex(std::vector<double> coord, Vertex::VType type, std::vector<int> nodeids, Vertex* next,
-        Vertex* prev, bool intersect, bool entryexit, Vertex* neighbor, double alpha);
+    Vertex(std::vector<double> coord, Vertex::VType type, std::vector<int> nodeids, Vertex* next);
 
     /*!
     \brief Copy Constructor
@@ -416,68 +327,6 @@ namespace Mortar
     virtual void assign_next(Vertex* assign) { next_ = assign; }
 
     /*!
-    \brief Return pointer to previous vertex on polygon
-
-    */
-    virtual Vertex* prev() { return prev_; }
-
-    /*!
-    \brief Assign pointer to previous vertex on polygon
-
-    */
-    virtual void assign_prev(Vertex* assign) { prev_ = assign; }
-
-    /*!
-    \brief Return intersection status of this vertex
-    True if vertex is an intersection point of the polygons.
-
-    */
-    virtual bool& intersect() { return intersect_; }
-
-    /*!
-    \brief Return entry / exit status of this vertex
-    True if vertex is an entry intersection point, false if
-    vertex is an exit intersection point with respect to the
-    respective other polygon. Irrelevant if intersect_==false.
-
-    */
-    virtual bool& entry_exit()
-    {
-      if (!intersect_) FOUR_C_THROW("EntryExit only for intersections");
-      return entryexit_;
-    }
-
-    /*!
-    \brief Return pointer to neighbor on other polygon
-    This pointer can only be set for an intersrection vertex,
-    i.e. if intersect_==true. It then points to the identical
-    vertex on the other polygon.
-
-    */
-    virtual Vertex* neighbor()
-    {
-      if (!intersect_) FOUR_C_THROW("Neighbor only for intersections");
-      return neighbor_;
-    }
-
-    /*!
-    \brief Assign pointer to neighbor on other polygon
-
-    */
-    virtual void assign_neighbor(Vertex* assign)
-    {
-      if (!intersect_) FOUR_C_THROW("Neighbor only for intersections");
-      neighbor_ = assign;
-    }
-
-    /*!
-    \brief Return intersection parameter alpha. Note that
-    valid intersections yield an alpha in the range [0,1].
-
-    */
-    virtual double& alpha() { return alpha_; }
-
-    /*!
     \brief Return vector of relevant node ids (length 1 or 4)
     Note that for a slave or projmaster type vertex only the
     respective node id is relevant, therefore length 1. For a
@@ -506,11 +355,6 @@ namespace Mortar
     Vertex::VType type_;         // vertex type (slave,projmaster,lineclip)
     std::vector<int> nodeids_;   // relevant ids (1 if slave or master, 4 if lineclip)
     Vertex* next_;               // pointer to next vertex on polygon
-    Vertex* prev_;               // pointer to previous vertex on polygon
-    bool intersect_;             // if true, this is an intersection vertex
-    bool entryexit_;             // if true, this is an entry vertex
-    Vertex* neighbor_;           // pointer to neighbor vertex on other polygon
-    double alpha_;               // intersection parameter
 
   };  // class Vertex
 

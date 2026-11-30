@@ -22,11 +22,19 @@ inputs:
   base-image:
     description: Which image is the build based on
     required: true
+  trilinos-variant:
+    description: Which Trilinos install script to use (current, oldest_supported, trilinos_develop, ...)
+    required: false
+    default: 'current'
+  trilinos-enable-debug-assertions:
+    description: Whether to build Trilinos with debug assertions enabled (ON Trilinos debug assertions
+      enabled; OFF Trilinos debug assertions disabled)
+    required: false
 runs:
   using: composite
   steps:
     - name: Log in to the Container registry
-      uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
       with:
         registry: ${{ inputs.registry }}
         username: ${{ inputs.username }}
@@ -51,6 +59,8 @@ runs:
         build-args: |
           DEPENDENCIES_HASH=${{ inputs.dependencies-hash }}
           BASE_IMAGE=${{ inputs.base-image }}
+          TRILINOS_VARIANT=${{ inputs.trilinos-variant }}
+          TRILINOS_ENABLE_DEBUG=${{ inputs.trilinos-enable-debug-assertions }}
         push: true
         tags: ${{ inputs.image-name }}:${{ inputs.dependencies-hash }}
         # tags: ${{ steps.meta.outputs.tags }}

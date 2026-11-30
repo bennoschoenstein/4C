@@ -101,7 +101,7 @@ Note: For contact based beaminteraction simulations ArborX is a mandatory depend
 This external dependency can be downloaded from the `Trilinos Github repository <https://github.com/trilinos/Trilinos>`_ .
 Currently supported versions are listed in ``<4C_sourceDir>/dependencies/supported_version/Trilinos.txt``. An older supported version will be supported for at least six months after its introduction. Afterwards, the version may be dropped at any time.
 
-.. note:: As 4C is still depending on Epetra based Trilinos code, the last officially supported version is release 16.2.0.
+.. note:: As 4C still depends on Epetra-based Trilinos code, the last officially supported release series is 16.2.x.
 
 .. _mirco:
 
@@ -119,9 +119,9 @@ Building |FOURC| with MIRCO enabled automatically fetches the repository during 
 Qhull can be used as optional dependency inside |FOURC| to calculate the convex hull of a set of points. This is mainly used for finite element procedures using cut operations.
 See the `Qhull repository <https://github.com/qhull/qhull>`_ for details and downloads.
 
-Building |FOURC| with Qhull enabled assumes that a version is already pre-installed.
+Building |FOURC| with Qhull enabled requires a pre-installed Qhull 2020.2 (8.0.2).
 
-On Linux based systems the package can be installed using ``sudo apt install libqhull-dev``.
+On Linux based systems the package can be installed using ``sudo apt install libqhull-dev``. On macOS, install it with ``brew install qhull``.
 
 
 .. _4Cinstallation:
@@ -615,6 +615,8 @@ Building |FOURC| with OpenMP and CUDA support through Kokkos
 Kokkos (and Kokkos-Kernels) can be built within Trilinos or specified as an external TPL in Trilinos, and its configuration follows the usual procedure for the desired backend (see the `Kokkos configuration guide <https://kokkos.org/kokkos-core-wiki/get-started/configuration-guide.html>`_). Trilinos then requires ``Trilinos_ENABLE_<Backend>=ON`` and, specifically for CUDA, ``TPL_ENABLE_CUDA=ON``. To prevent oversubscription and unwanted shared memory parallelism in |FOURC|, you should disable these backends for Tpetra with ``TPETRA_INST_<BACKEND>=OFF`` and explicitly set ``TPETRA_INST_SERIAL=ON``. When using the CUDA backend, you must also make sure to enable the correct architecture during the Kokkos or Trilinos configuration (e.g. ``Kokkos_ARCH_HOPPER90=ON``).
 
 Building |FOURC| with Kokkos' CUDA backend enabled currently requires using a compiler wrapper, ``utilities/clangcuda++``, as the C++ compiler and clang as the C compiler. Nvidia's NVCC, which Kokkos uses by default, has issues compiling some modern C++ code in |FOURC|. To build |FOURC| with Kokkos' CUDA backend, you must first enable the ``FOUR_C_CLANGCUDA`` compile option. When using Open MPI, you should then set the following environment variables to point to the underlying compilers: ``export OMPI_CXX=</path/to/4C>/utilities/clangcuda++`` and ``export OMPI_CC=</path/to/clang>``. The ``clangcuda++`` compiler wrapper will detect and use the same architecture as the Kokkos installation, but you can explicitly override this by setting the ``CLANGCUDA_ARCH`` environment variable. The default clang++ and CUDA paths can also be overridden with the environment variables ``CLANGCUDA_CLANG_PATH`` and ``CLANGCUDA_CUDA_PATH``, respectively.
+
+The wrapper adapts to CUDA toolkit versions: it uses the toolkit's native ``fatbinary`` image syntax when available and translates Clang's syntax for toolkits that require the newer interface. It also supplies compatibility shims only when the toolkit is missing headers or declarations expected by Clang.
 
 Due to incompatibility with the serial version of ArborX, it is recommended to disable ``FOUR_C_WITH_ARBORX`` when using shared memory Kokkos backends. It is also necessary to disable ``FOUR_C_WITH_VTK`` when using the CUDA backend, due to compilation errors.
 

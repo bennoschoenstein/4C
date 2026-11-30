@@ -11,6 +11,8 @@
 #include "4C_contact_interpolator.hpp"
 #include "4C_fem_general_extract_values.hpp"
 #include "4C_fem_nurbs_discretization.hpp"
+#include "4C_geometric_search_bvh.hpp"
+#include "4C_global_data.hpp"
 #include "4C_io.hpp"
 #include "4C_io_control.hpp"
 #include "4C_linalg_map.hpp"
@@ -19,7 +21,6 @@
 #include "4C_linalg_utils_sparse_algebra_create.hpp"
 #include "4C_linalg_utils_sparse_algebra_manipulation.hpp"
 #include "4C_linalg_vector.hpp"
-#include "4C_mortar_binarytree.hpp"
 #include "4C_mortar_coupling2d.hpp"
 #include "4C_mortar_coupling3d.hpp"
 #include "4C_mortar_coupling3d_classes.hpp"
@@ -75,10 +76,6 @@ Mortar::InterfaceDataContainer::InterfaceDataContainer()
       plmdofmap_(nullptr),
       lmdofmap_(nullptr),
       maxdofglobal_(-1),
-      searchalgo_(Mortar::search_binarytree),
-      binarytree_(nullptr),
-      searchparam_(-1.0),
-      searchuseauxpos_(false),
       inttime_interface_(0.0),
       nurbs_(false),
       poro_(false),
@@ -123,10 +120,6 @@ Mortar::Interface::Interface(std::shared_ptr<Mortar::InterfaceDataContainer> int
       plmdofmap_(interface_data_->non_redist_lm_dof_row_map()),
       lmdofmap_(interface_data_->lm_dof_row_map()),
       maxdofglobal_(interface_data_->max_dof_global()),
-      searchalgo_(interface_data_->search_algorithm()),
-      binarytree_(interface_data_->binary_tree()),
-      searchparam_(interface_data_->search_param()),
-      searchuseauxpos_(interface_data_->search_use_aux_pos()),
       inttime_interface_(interface_data_->int_time_interface()),
       nurbs_(interface_data_->is_nurbs()),
       ehl_(interface_data_->is_ehl())
@@ -193,10 +186,6 @@ Mortar::Interface::Interface(std::shared_ptr<InterfaceDataContainer> interfaceDa
       plmdofmap_(interface_data_->non_redist_lm_dof_row_map()),
       lmdofmap_(interface_data_->lm_dof_row_map()),
       maxdofglobal_(interface_data_->max_dof_global()),
-      searchalgo_(interface_data_->search_algorithm()),
-      binarytree_(interface_data_->binary_tree()),
-      searchparam_(interface_data_->search_param()),
-      searchuseauxpos_(interface_data_->search_use_aux_pos()),
       inttime_interface_(interface_data_->int_time_interface()),
       nurbs_(interface_data_->is_nurbs()),
       ehl_(interface_data_->is_ehl())
@@ -209,9 +198,6 @@ Mortar::Interface::Interface(std::shared_ptr<InterfaceDataContainer> interfaceDa
   quadsource_ = false;
   interface_data_->set_extend_ghosting(Teuchos::getIntegralValue<Mortar::ExtendGhosting>(
       imortar.sublist("PARALLEL REDISTRIBUTION"), "GHOSTING_STRATEGY"));
-  searchalgo_ = Teuchos::getIntegralValue<Mortar::SearchAlgorithm>(imortar, "SEARCH_ALGORITHM");
-  searchparam_ = imortar.get<double>("SEARCH_PARAM");
-  searchuseauxpos_ = imortar.get<bool>("SEARCH_USE_AUX_POS");
   nurbs_ = imortar.get<bool>("NURBS");
 
   if (n_dim() != 2 && n_dim() != 3) FOUR_C_THROW("Mortar problem must be 2D or 3D.");
@@ -220,6 +206,20 @@ Mortar::Interface::Interface(std::shared_ptr<InterfaceDataContainer> interfaceDa
 
   create_interface_discretization(output_control, spatial_approximation_type);
   set_shape_function_type();
+
+  // build a new data container to manage geometric search parameters
+  geometric_search_params_ptr_ = std::make_shared<Core::GeometricSearch::GeometricSearchParams>(
+      Core::GeometricSearch::geometric_search_params_factory(
+          Global::Problem::instance()->parameters()));
+  if (geometric_search_params_ptr_->write_geometric_search_visualization)
+  {
+    geometric_search_visualization_ptr_ =
+        std::make_shared<Core::GeometricSearch::GeometricSearchVisualization>(
+            Core::IO::visualization_parameters_factory(
+                Global::Problem::instance()->io_params().sublist("RUNTIME VTK OUTPUT"),
+                *Global::Problem::instance()->output_control_file(), inttime_interface_),
+            get_comm(), "mortar-geometric-search");
+  }
 }
 
 /*----------------------------------------------------------------------*
@@ -530,7 +530,8 @@ void Mortar::Interface::fill_complete(
     const Teuchos::ParameterList& binning_params,
     std::shared_ptr<Core::IO::OutputControl> output_control,
     const Core::FE::ShapeFunctionType spatial_approximation_type,
-    const bool isFinalParallelDistribution, const int maxdof, const double meanVelocity)
+    const bool isFinalParallelDistribution, const int maxdof,
+    const double mean_displacement_increment)
 {
   TEUCHOS_FUNC_TIME_MONITOR("Mortar::Interface::fill_complete");
 
@@ -572,8 +573,8 @@ void Mortar::Interface::fill_complete(
   // get standard element column map (overlap=1)
   oldelecolmap_ = std::make_shared<Core::LinAlg::Map>(*(discret().element_col_map()));
 
-  extend_interface_ghosting(isFinalParallelDistribution, meanVelocity, binning_params,
-      output_control, spatial_approximation_type);
+  extend_interface_ghosting(isFinalParallelDistribution, mean_displacement_increment,
+      binning_params, output_control, spatial_approximation_type);
 
   // make sure discretization is complete
   discret().fill_complete({
@@ -973,7 +974,7 @@ void Mortar::Interface::initialize_data_container()
 /*----------------------------------------------------------------------*
  *----------------------------------------------------------------------*/
 std::shared_ptr<Core::Binstrategy::BinningStrategy> Mortar::Interface::setup_binning_strategy(
-    Teuchos::ParameterList binning_params, const double meanVelocity,
+    Teuchos::ParameterList binning_params, const double mean_displacement_increment,
     std::shared_ptr<Core::IO::OutputControl> output_control,
     const Core::FE::ShapeFunctionType spatial_approximation_type)
 {
@@ -1032,13 +1033,9 @@ std::shared_ptr<Core::Binstrategy::BinningStrategy> Mortar::Interface::setup_bin
   double cutoff = -1.0;
   cutoff = Core::Communication::max_all(global_slave_max_edge_size, get_comm());
 
-  // extend cutoff based on problem interface velocity
+  // extend cutoff based on the interface movement during one time step
   // --> only for contact problems
-  if (meanVelocity >= 1e-12)
-  {
-    const double dt = interface_params().get<double>("TIMESTEP");
-    cutoff = cutoff + 2 * dt * meanVelocity;
-  }
+  cutoff += 2.0 * mean_displacement_increment;
 
   // increase XAABB by 2x cutoff radius
   std::stringstream domain_bounding_box_stream;
@@ -1076,7 +1073,7 @@ std::shared_ptr<Core::Binstrategy::BinningStrategy> Mortar::Interface::setup_bin
 
   std::shared_ptr<Core::Binstrategy::BinningStrategy> binningstrategy =
       std::make_shared<Core::Binstrategy::BinningStrategy>(binning_params, output_control,
-          get_comm(), Core::Communication::my_mpi_rank(get_comm()), nullptr,
+          get_comm(), Core::Communication::my_mpi_rank(get_comm()), std::nullopt, nullptr,
           determine_relevant_points);
   return binningstrategy;
 }
@@ -1229,14 +1226,14 @@ void Mortar::Interface::redistribute_target_side(std::shared_ptr<Core::LinAlg::M
 /*----------------------------------------------------------------------*
  *----------------------------------------------------------------------*/
 void Mortar::Interface::update_parallel_layout_and_data_structures(const bool perform_rebalancing,
-    const bool enforce_ghosting_update, const int maxdof, const double meanVelocity)
+    const bool enforce_ghosting_update, const int maxdof, const double mean_displacement_increment)
 {
   FOUR_C_THROW("Not implemented for meshtying.");
 }
 
 /*----------------------------------------------------------------------*
  *----------------------------------------------------------------------*/
-void Mortar::Interface::extend_interface_ghosting_safely(const double meanVelocity)
+void Mortar::Interface::extend_interface_ghosting_safely(const double mean_displacement_increment)
 {
   FOUR_C_THROW("Not implemented for meshtying.");
 }
@@ -1244,7 +1241,7 @@ void Mortar::Interface::extend_interface_ghosting_safely(const double meanVeloci
 /*----------------------------------------------------------------------*
  *----------------------------------------------------------------------*/
 void Mortar::Interface::extend_interface_ghosting(const bool isFinalParallelDistribution,
-    const double meanVelocity, const Teuchos::ParameterList& binning_params,
+    const double mean_displacement_increment, const Teuchos::ParameterList& binning_params,
     std::shared_ptr<Core::IO::OutputControl> output_control,
     const Core::FE::ShapeFunctionType spatial_approximation_type)
 {
@@ -1500,7 +1497,7 @@ void Mortar::Interface::extend_interface_ghosting(const bool isFinalParallelDist
 
       // Create the binning strategy
       std::shared_ptr<Core::Binstrategy::BinningStrategy> binningstrategy = setup_binning_strategy(
-          binning_params, meanVelocity, output_control, spatial_approximation_type);
+          binning_params, mean_displacement_increment, output_control, spatial_approximation_type);
 
       // fill master and slave elements into bins
       std::map<int, std::set<int>> slavebinelemap;
@@ -1547,54 +1544,6 @@ void Mortar::Interface::extend_interface_ghosting(const bool isFinalParallelDist
   else
   {
     FOUR_C_THROW("Invalid redundancy type.");
-  }
-}
-
-/*----------------------------------------------------------------------*
- |  create search tree (public)                               popp 01/10|
- *----------------------------------------------------------------------*/
-void Mortar::Interface::create_search_tree()
-{
-  // binary tree search
-  if (search_alg() == Mortar::search_binarytree)
-  {
-    // create fully overlapping map of all master elements
-    // for non-redundant storage (RRloop) we handle the master elements
-    // like the slave elements --> melecolmap_
-    auto strategy = Teuchos::getIntegralValue<Mortar::ExtendGhosting>(
-        interface_params().sublist("PARALLEL REDISTRIBUTION"), "GHOSTING_STRATEGY");
-
-    // get update type of binary tree
-    auto updatetype = Teuchos::getIntegralValue<Mortar::BinaryTreeUpdateType>(
-        interface_params(), "BINARYTREE_UPDATETYPE");
-
-    std::shared_ptr<Core::LinAlg::Map> melefullmap = nullptr;
-    switch (strategy)
-    {
-      case Mortar::ExtendGhosting::roundrobin:
-      case Mortar::ExtendGhosting::binning:
-      {
-        melefullmap = melecolmap_;
-        break;
-      }
-      case Mortar::ExtendGhosting::redundant_all:
-      case Mortar::ExtendGhosting::redundant_target:
-      {
-        melefullmap = Core::LinAlg::allreduce_e_map(*melerowmap_);
-        break;
-      }
-      default:
-      {
-        FOUR_C_THROW("Unknown strategy to deal with interface ghosting.");
-        break;
-      }
-    }
-
-    // create binary tree object for search and setup tree
-    binarytree_ = std::make_shared<Mortar::BinaryTree>(discret(), selecolmap_, melefullmap, n_dim(),
-        search_param(), updatetype, search_use_aux_pos());
-    // initialize the binary tree
-    binarytree_->init();
   }
 }
 
@@ -1985,6 +1934,9 @@ void Mortar::Interface::initialize()
     monode->mo_data().get_d().clear();
     monode->mo_data().get_m().clear();
     monode->mo_data().get_mmod().clear();
+
+    // reset geometrical interface scaling weight
+    monode->mo_data().interface_weight() = 0.0;
   }
 
   // loop over all elements to reset candidates / search lists
@@ -2154,12 +2106,7 @@ void Mortar::Interface::evaluate_geometry(std::vector<std::shared_ptr<Mortar::In
   //**********************************************************************
   // search algorithm
   //**********************************************************************
-  if (search_alg() == Mortar::search_bfele)
-    evaluate_search_brute_force(search_param());
-  else if (search_alg() == Mortar::search_binarytree)
-    evaluate_search_binarytree();
-  else
-    FOUR_C_THROW("Invalid search algorithm");
+  evaluate_bounding_volume_hierarchy();
 
   // create normals
   evaluate_nodal_normals();
@@ -2498,12 +2445,8 @@ void Mortar::Interface::pre_evaluate(const int& step, const int& iter)
   //**********************************************************************
   // search algorithm
   //**********************************************************************
-  if (search_alg() == Mortar::search_bfele)
-    evaluate_search_brute_force(search_param());
-  else if (search_alg() == Mortar::search_binarytree)
-    evaluate_search_binarytree();
-  else
-    FOUR_C_THROW("Invalid search algorithm");
+  evaluate_bounding_volume_hierarchy();
+
 
   // evaluate averaged nodal normals on slave side
   evaluate_nodal_normals();
@@ -2687,318 +2630,81 @@ void Mortar::Interface::export_nodal_normals() const
 }
 
 /*----------------------------------------------------------------------*
- |  Search element-based "brute force" (public)               popp 10/08|
  *----------------------------------------------------------------------*/
-void Mortar::Interface::evaluate_search_brute_force(const double& eps)
+void Mortar::Interface::evaluate_bounding_volume_hierarchy()
 {
-  /**********************************************************************/
-  /* SEARCH ALGORITHM:                                                  */
-  /* The idea of the search is to reduce the number of master / slave   */
-  /* element pairs that are checked for overlap and coupling by intro-  */
-  /* ducing information about proximity and maybe history!              */
-  /* This old version is already based on bounding volumes, but still   */
-  /* brute force for finding the overlap of these bounding volumes,     */
-  /* so it has been replaced by a more efficient approach (binary tree).*/
-  /**********************************************************************/
+  if (selecolmap_->num_my_elements() == 0 || melecolmap_->num_my_elements() == 0) return;
 
-  // calculate minimal element length
-  double lmin = 1.0e12;
-  double enlarge = 0.0;
-
-  // create fully overlapping map of all master elements
-  // for non-redundant storage (RRloop) we handle the master elements
-  // like the slave elements --> melecolmap_
-  auto strategy = Teuchos::getIntegralValue<Mortar::ExtendGhosting>(
-      interface_params().sublist("PARALLEL REDISTRIBUTION"), "GHOSTING_STRATEGY");
-  std::shared_ptr<Core::LinAlg::Map> melefullmap = nullptr;
-
-  switch (strategy)
+  // minimum edge length of all elements in source and target maps
+  double minimum_edge_length = std::numeric_limits<double>::max();
+  const auto update_minimum_edge_length = [&](const Core::LinAlg::Map& element_map)
   {
-    case Mortar::ExtendGhosting::redundant_all:
-    case Mortar::ExtendGhosting::redundant_target:
+    for (int i = 0; i < element_map.num_my_elements(); ++i)
     {
-      melefullmap = Core::LinAlg::allreduce_e_map(*melerowmap_);
-      break;
-    }
-    case Mortar::ExtendGhosting::roundrobin:
-    {
-      melefullmap = melerowmap_;
-      break;
-    }
-    case Mortar::ExtendGhosting::binning:
-    {
-      melefullmap = melecolmap_;
-      break;
-    }
-    default:
-    {
-      FOUR_C_THROW("Unknown strategy to deal with interface ghosting.");
-      break;
-    }
-  }
+      const int gid = element_map.gid(i);
+      const auto* element = dynamic_cast<const Mortar::Element*>(idiscret_->g_element(gid));
 
-  // loop over all slave elements on this proc.
+      FOUR_C_ASSERT(element != nullptr, "Mortar element {} was not found.", gid);
+
+      minimum_edge_length = std::min(minimum_edge_length, element->min_edge_size());
+    }
+  };
+
+  update_minimum_edge_length(*selecolmap_);
+  update_minimum_edge_length(*melecolmap_);
+
+  FOUR_C_ASSERT(
+      minimum_edge_length > 0.0, "The minimum mortar element edge length must be positive.");
+
+  const double extension_factor =
+      geometric_search_params_ptr_->bounding_volume_inflation_factor * minimum_edge_length;
+  std::vector<std::pair<int, Core::GeometricSearch::BoundingVolume>> source_bounding_volumes;
+  source_bounding_volumes.reserve(selecolmap_->num_my_elements());
+  std::vector<std::pair<int, Core::GeometricSearch::BoundingVolume>> target_bounding_volumes;
+  target_bounding_volumes.reserve(melecolmap_->num_my_elements());
+
   for (int i = 0; i < selecolmap_->num_my_elements(); ++i)
   {
-    Core::Elements::Element* element = idiscret_->g_element(selecolmap_->gid(i));
-    if (!element) FOUR_C_THROW("Cannot find element with gid {}", selecolmap_->gid(i));
-    auto* mrtrelement = dynamic_cast<Mortar::Element*>(element);
-    if (mrtrelement->min_edge_size() < lmin) lmin = mrtrelement->min_edge_size();
+    const int gid = selecolmap_->gid(i);
+    auto* source_element = dynamic_cast<Mortar::Element*>(idiscret_->g_element(gid));
+    FOUR_C_ASSERT(source_element != nullptr, "Source mortar element {} was not found.", gid);
+    source_element->mo_data().search_elements().clear();
+
+    source_bounding_volumes.emplace_back(
+        gid, source_element->create_bounding_volume(
+                 extension_factor, geometric_search_params_ptr_->use_auxiliary_position));
   }
 
-  // loop over all master elements on this proc.
-  for (int i = 0; i < melefullmap->num_my_elements(); ++i)
+  for (int i = 0; i < melecolmap_->num_my_elements(); ++i)
   {
-    Core::Elements::Element* element = idiscret_->g_element(melefullmap->gid(i));
-    if (!element) FOUR_C_THROW("Cannot find element with gid {}", melefullmap->gid(i));
-    auto* mrtrelement = dynamic_cast<Mortar::Element*>(element);
-    if (mrtrelement->min_edge_size() < lmin) lmin = mrtrelement->min_edge_size();
+    const int gid = melecolmap_->gid(i);
+    const auto* target_element = dynamic_cast<const Mortar::Element*>(idiscret_->g_element(gid));
+    FOUR_C_ASSERT(target_element != nullptr, "Target mortar element {} was not found.", gid);
+
+    target_bounding_volumes.emplace_back(
+        gid, target_element->create_bounding_volume(extension_factor, false));
   }
 
-  // compute DOP inflation length
-  enlarge = eps * lmin;
+  const auto collision_pairs =
+      Core::GeometricSearch::collision_search(target_bounding_volumes, source_bounding_volumes);
 
-  // define dopnormals
-  Core::LinAlg::SerialDenseMatrix dopnormals;
-  int kdop = 0;
-
-  if (dim_ == 2)
+  for (const auto& pair : collision_pairs)
   {
-    kdop = 8;
+    auto* source_element = dynamic_cast<Mortar::Element*>(idiscret_->g_element(pair.gid_predicate));
+    FOUR_C_ASSERT(
+        source_element != nullptr, "Source mortar element {} was not found.", pair.gid_predicate);
 
-    // setup normals for DOP
-    dopnormals.reshape(4, 3);
-    dopnormals(0, 0) = 1;
-    dopnormals(0, 1) = 0;
-    dopnormals(0, 2) = 0;
-    dopnormals(1, 0) = 0;
-    dopnormals(1, 1) = 1;
-    dopnormals(1, 2) = 0;
-    dopnormals(2, 0) = 1;
-    dopnormals(2, 1) = 1;
-    dopnormals(2, 2) = 0;
-    dopnormals(3, 0) = -1;
-    dopnormals(3, 1) = 1;
-    dopnormals(3, 2) = 0;
+    source_element->add_search_elements(pair.gid_primitive);
   }
-  else if (dim_ == 3)
-  {
-    kdop = 18;
 
-    // setup normals for DOP
-    dopnormals.reshape(9, 3);
-    dopnormals(0, 0) = 1;
-    dopnormals(0, 1) = 0;
-    dopnormals(0, 2) = 0;
-    dopnormals(1, 0) = 0;
-    dopnormals(1, 1) = 1;
-    dopnormals(1, 2) = 0;
-    dopnormals(2, 0) = 0;
-    dopnormals(2, 1) = 0;
-    dopnormals(2, 2) = 1;
-    dopnormals(3, 0) = 1;
-    dopnormals(3, 1) = 1;
-    dopnormals(3, 2) = 0;
-    dopnormals(4, 0) = 1;
-    dopnormals(4, 1) = 0;
-    dopnormals(4, 2) = 1;
-    dopnormals(5, 0) = 0;
-    dopnormals(5, 1) = 1;
-    dopnormals(5, 2) = 1;
-    dopnormals(6, 0) = 1;
-    dopnormals(6, 1) = 0;
-    dopnormals(6, 2) = -1;
-    dopnormals(7, 0) = -1;
-    dopnormals(7, 1) = 1;
-    dopnormals(7, 2) = 0;
-    dopnormals(8, 0) = 0;
-    dopnormals(8, 1) = -1;
-    dopnormals(8, 2) = 1;
+  // Check if the primitives and predicates should be output
+  if (geometric_search_params_ptr_->write_geometric_search_visualization)
+  {
+    // Output is desired, so create it right here, because we only search the pairs once per time
+    // step anyways.
+    geometric_search_visualization_ptr_->write_primitives_and_predicates_to_disk(
+        inttime_interface_, 0, source_bounding_volumes, target_bounding_volumes);
   }
-  else
-    FOUR_C_THROW("Problem dimension must be either 2D or 3D.");
-
-  // decide whether auxiliary positions are used when computing dops
-  const bool useauxpos = search_use_aux_pos();
-
-  // define slave and master slabs
-  Core::LinAlg::SerialDenseMatrix sslabs(kdop / 2, 2);
-  Core::LinAlg::SerialDenseMatrix mslabs(kdop / 2, 2);
-
-  //**********************************************************************
-  // perform brute-force search (element-based)
-  //**********************************************************************
-  // for every slave element
-  for (int i = 0; i < selecolmap_->num_my_elements(); i++)
-  {
-    // calculate slabs
-    double dcurrent = 0.0;
-
-    // initialize slabs with first node
-    int sgid = selecolmap_->gid(i);
-    Core::Elements::Element* element = idiscret_->g_element(sgid);
-    if (!element) FOUR_C_THROW("Cannot find element with gid {}", sgid);
-    Core::Nodes::Node** node = element->nodes();
-    auto* mrtrnode = dynamic_cast<Node*>(node[0]);
-    const double* posnode = mrtrnode->xspatial();
-
-    // calculate slabs initialization
-    for (int j = 0; j < kdop / 2; j++)
-    {
-      //= ax+by+cz=d/sqrt(aa+bb+cc)
-      sslabs(j, 0) = sslabs(j, 1) =
-          (dopnormals(j, 0) * posnode[0] + dopnormals(j, 1) * posnode[1] +
-              dopnormals(j, 2) * posnode[2]) /
-          std::sqrt((dopnormals(j, 0) * dopnormals(j, 0)) + (dopnormals(j, 1) * dopnormals(j, 1)) +
-                    (dopnormals(j, 2) * dopnormals(j, 2)));
-    }
-
-    // for int j=1, because of initialization done before
-    for (int j = 1; j < element->num_node(); j++)
-    {
-      auto* mrtrnode = dynamic_cast<Node*>(node[j]);
-      posnode = mrtrnode->xspatial();
-
-      for (int k = 0; k < kdop / 2; k++)
-      {
-        //= ax+by+cz=d/sqrt(aa+bb+cc)
-        dcurrent = (dopnormals(k, 0) * posnode[0] + dopnormals(k, 1) * posnode[1] +
-                       dopnormals(k, 2) * posnode[2]) /
-                   std::sqrt((dopnormals(k, 0) * dopnormals(k, 0)) +
-                             (dopnormals(k, 1) * dopnormals(k, 1)) +
-                             (dopnormals(k, 2) * dopnormals(k, 2)));
-        if (dcurrent > sslabs(k, 1)) sslabs(k, 1) = dcurrent;
-        if (dcurrent < sslabs(k, 0)) sslabs(k, 0) = dcurrent;
-      }
-    }
-
-    // add auxiliary positions
-    // (last converged positions for all slave nodes)
-    if (useauxpos)
-    {
-      for (int j = 0; j < element->num_node(); j++)
-      {
-        // get pointer to slave node
-        auto* mrtrnode = dynamic_cast<Node*>(node[j]);
-
-        std::array<double, 3> auxpos = {0.0, 0.0, 0.0};
-        double scalar = 0.0;
-        for (int k = 0; k < dim_; k++)
-          scalar += (mrtrnode->x()[k] + mrtrnode->uold()[k] - mrtrnode->xspatial()[k]) *
-                    mrtrnode->mo_data().n()[k];
-        for (int k = 0; k < dim_; k++)
-          auxpos[k] = mrtrnode->xspatial()[k] + scalar * mrtrnode->mo_data().n()[k];
-
-        for (int l = 0; l < kdop / 2; l++)
-        {
-          //= ax+by+cz=d/sqrt(aa+bb+cc)
-          dcurrent = (dopnormals(l, 0) * auxpos[0] + dopnormals(l, 1) * auxpos[1] +
-                         dopnormals(l, 2) * auxpos[2]) /
-                     std::sqrt((dopnormals(l, 0) * dopnormals(l, 0)) +
-                               (dopnormals(l, 1) * dopnormals(l, 1)) +
-                               (dopnormals(l, 2) * dopnormals(l, 2)));
-          if (dcurrent > sslabs(l, 1)) sslabs(l, 1) = dcurrent;
-          if (dcurrent < sslabs(l, 0)) sslabs(l, 0) = dcurrent;
-        }
-      }
-    }
-
-    // enlarge slabs with scalar factor
-    for (int j = 0; j < kdop / 2; j++)
-    {
-      sslabs(j, 0) = sslabs(j, 0) - enlarge;
-      sslabs(j, 1) = sslabs(j, 1) + enlarge;
-    }
-
-    // for every master element
-    for (int j = 0; j < melefullmap->num_my_elements(); j++)
-    {
-      // calculate slabs
-      double dcurrent = 0.0;
-
-      // initialize slabs with first node
-      int mgid = melefullmap->gid(j);
-      Core::Elements::Element* element = idiscret_->g_element(mgid);
-      if (!element) FOUR_C_THROW("Cannot find element with gid {}", mgid);
-      Core::Nodes::Node** node = element->nodes();
-      auto* mrtrnode = dynamic_cast<Node*>(node[0]);
-      const double* posnode = mrtrnode->xspatial();
-
-      // calculate slabs initialization
-      for (int k = 0; k < kdop / 2; k++)
-      {
-        //= ax+by+cz=d/sqrt(aa+bb+cc)
-        mslabs(k, 0) = mslabs(k, 1) =
-            (dopnormals(k, 0) * posnode[0] + dopnormals(k, 1) * posnode[1] +
-                dopnormals(k, 2) * posnode[2]) /
-            std::sqrt((dopnormals(k, 0) * dopnormals(k, 0)) +
-                      (dopnormals(k, 1) * dopnormals(k, 1)) +
-                      (dopnormals(k, 2) * dopnormals(k, 2)));
-      }
-
-      // for int k=1, because of initialization done before
-      for (int k = 1; k < element->num_node(); k++)
-      {
-        auto* mrtrnode = dynamic_cast<Node*>(node[k]);
-        posnode = mrtrnode->xspatial();
-
-        for (int l = 0; l < kdop / 2; l++)
-        {
-          //= d=ax+by+cz/sqrt(aa+bb+cc)
-          dcurrent = (dopnormals(l, 0) * posnode[0] + dopnormals(l, 1) * posnode[1] +
-                         dopnormals(l, 2) * posnode[2]) /
-                     std::sqrt((dopnormals(l, 0) * dopnormals(l, 0)) +
-                               (dopnormals(l, 1) * dopnormals(l, 1)) +
-                               (dopnormals(l, 2) * dopnormals(l, 2)));
-          if (dcurrent > mslabs(l, 1)) mslabs(l, 1) = dcurrent;
-          if (dcurrent < mslabs(l, 0)) mslabs(l, 0) = dcurrent;
-        }
-      }
-
-      // enlarge slabs with scalar factor
-      for (int k = 0; k < kdop / 2; k++)
-      {
-        mslabs(k, 0) = mslabs(k, 0) - enlarge;
-        mslabs(k, 1) = mslabs(k, 1) + enlarge;
-      }
-
-      // check if slabs of current master and slave element intercept
-      int nintercepts = 0;
-      for (int k = 0; k < kdop / 2; k++)
-      {
-        if ((sslabs(k, 0) <= mslabs(k, 0) && sslabs(k, 1) >= mslabs(k, 0)) ||
-            (mslabs(k, 1) >= sslabs(k, 0) && mslabs(k, 0) <= sslabs(k, 0)) ||
-            (sslabs(k, 0) <= mslabs(k, 0) && sslabs(k, 1) >= mslabs(k, 1)) ||
-            (sslabs(k, 0) >= mslabs(k, 0) && mslabs(k, 1) >= sslabs(k, 1)))
-        {
-          nintercepts++;
-        }
-      }
-
-      // std::cout <<"\n"<< Core::Communication::my_mpi_rank(Comm()) << " Number of intercepts
-      // found: " << nintercepts ;
-
-      // slabs of current master and slave element do intercept
-      if (nintercepts == kdop / 2)
-      {
-        // std::cout << Core::Communication::my_mpi_rank(Comm()) << " Coupling found between slave
-        // element: " << sgid <<" and master element: "<< mgid << std::endl;
-        Core::Elements::Element* element = idiscret_->g_element(sgid);
-        auto* selement = dynamic_cast<Mortar::Element*>(element);
-        selement->add_search_elements(mgid);
-      }
-    }  // for all master elements
-  }  // for all slave elements
-}
-
-/*----------------------------------------------------------------------*
- |  Search for potentially coupling sl/ma pairs (public)      popp 10/08|
- *----------------------------------------------------------------------*/
-bool Mortar::Interface::evaluate_search_binarytree()
-{
-  binarytree_->evaluate_search();
-
-  return true;
 }
 
 /*----------------------------------------------------------------------*
@@ -3554,6 +3260,57 @@ void Mortar::Interface::assemble_normals(Core::LinAlg::SparseMatrix& nglobal)
     // add normal to corresponding row in global matrix
     for (int k = 0; k < mrtrnode->num_dof(); ++k)
       nglobal.assemble(nodalnormal[k], gid, mrtrnode->dofs()[k]);
+  }
+}
+
+/*----------------------------------------------------------------------*
+ *----------------------------------------------------------------------*/
+void Mortar::Interface::assemble_interface_weight(Core::LinAlg::Vector<double>& global_weight)
+{
+  const auto source_dof_map = source_row_dofs();
+  const auto lm_dof_map = lag_mult_dofs();
+
+  if (!source_dof_map || !lm_dof_map)
+    FOUR_C_THROW("Source or Lagrange multiplier map is not initialized.");
+
+  if (source_dof_map->num_my_elements() != lm_dof_map->num_my_elements())
+    FOUR_C_THROW("Source and Lagrange multiplier maps do not have the same local size.");
+
+  for (int i = 0; i < snoderowmap_->num_my_elements(); ++i)
+  {
+    const int node_gid = snoderowmap_->gid(i);
+
+    Core::Nodes::Node* node = idiscret_->g_node(node_gid);
+    if (!node) FOUR_C_THROW("Cannot find source node with gid {}.", node_gid);
+
+    auto* mortar_node = dynamic_cast<Mortar::Node*>(node);
+    if (!mortar_node) FOUR_C_THROW("Node {} is not a Mortar::Node.", node_gid);
+
+    if (mortar_node->owner() != Core::Communication::my_mpi_rank(get_comm()))
+      FOUR_C_THROW("Node ownership inconsistency for node {}.", node_gid);
+
+    const int num_dof = mortar_node->num_dof();
+    const double nodal_weight = mortar_node->mo_data().interface_weight();
+
+    Core::LinAlg::SerialDenseVector local_weight(num_dof);
+    std::vector<int> lm_gids(num_dof);
+    std::vector<int> lm_owners(num_dof);
+
+    for (int d = 0; d < num_dof; ++d)
+    {
+      local_weight(d) = nodal_weight;
+      const int source_gid = mortar_node->dofs()[d];
+      const int local_source_id = source_dof_map->lid(source_gid);
+
+      if (local_source_id < 0)
+        FOUR_C_THROW("Source dof {} of node {} was not found in the interface source map.",
+            source_gid, node_gid);
+
+      lm_gids[d] = source_dof_map->gid(local_source_id);
+      lm_owners[d] = mortar_node->owner();
+    }
+
+    Core::LinAlg::assemble(global_weight, local_weight, lm_gids, lm_owners);
   }
 }
 

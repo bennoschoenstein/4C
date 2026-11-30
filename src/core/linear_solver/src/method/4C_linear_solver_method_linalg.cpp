@@ -7,7 +7,7 @@
 
 #include "4C_linear_solver_method_linalg.hpp"
 
-#include "4C_comm_mpi_utils.hpp"
+#include "4C_comm_utils.hpp"
 #include "4C_io_pstream.hpp"
 #include "4C_linalg_sparsematrix.hpp"
 #include "4C_linear_solver_method_direct.hpp"
@@ -19,7 +19,6 @@
 #include <Teuchos_StandardParameterEntryValidators.hpp>
 #include <Teuchos_TimeMonitor.hpp>
 #include <Teuchos_XMLParameterListHelpers.hpp>
-#include <Xpetra_EpetraUtils.hpp>
 
 #include <filesystem>
 
@@ -40,11 +39,11 @@ Core::LinAlg::Solver::Solver(const Teuchos::ParameterList& inparams, MPI_Comm co
 
 /*----------------------------------------------------------------------*
  *----------------------------------------------------------------------*/
-Core::LinAlg::Solver::~Solver() { reset(); }
+Core::LinAlg::Solver::~Solver() { hard_reset(); }
 
 /*----------------------------------------------------------------------*
  *----------------------------------------------------------------------*/
-void Core::LinAlg::Solver::reset() { solver_ = nullptr; }
+void Core::LinAlg::Solver::hard_reset() { solver_ = nullptr; }
 
 /*----------------------------------------------------------------------*
  *----------------------------------------------------------------------*/
@@ -171,7 +170,7 @@ void Core::LinAlg::Solver::setup(std::shared_ptr<Core::LinAlg::SparseOperator> m
   bool refactor = params.refactor;
   if (params.reset)
   {
-    reset();
+    if (solver_ != nullptr) solver_->reset();
     refactor = true;
   }
 
@@ -197,7 +196,7 @@ void Core::LinAlg::Solver::setup(std::shared_ptr<Core::LinAlg::SparseOperator> m
     }
   }
 
-  solver_->setup(matrix, b, refactor, params.reset, params.projector);
+  solver_->setup(matrix, b, refactor, params.projector);
 }
 
 /*----------------------------------------------------------------------*
@@ -273,7 +272,7 @@ Teuchos::ParameterList translate_four_c_to_belos(const Teuchos::ParameterList& i
     Teuchos::ParameterList belos_parameters;
     Teuchos::updateParametersFromXmlFileAndBroadcast(xml_file_name,
         Teuchos::Ptr<Teuchos::ParameterList>(&belos_parameters),
-        *Xpetra::toXpetra(Core::Communication::as_epetra_comm(comm)));
+        *Core::Communication::to_teuchos_comm<int>(comm));
 
     // required for adaptive linear solver tolerance
     beloslist.set("Convergence Tolerance",
@@ -409,6 +408,12 @@ Teuchos::ParameterList Core::LinAlg::Solver::translate_solver_parameters(
   {
     outparams.set<bool>(
         "auto_detect_contiguous_dof_ids", inparams.get<bool>("AUTO_DETECT_CONTIGUOUS_DOF_IDS"));
+  }
+
+  if (inparams.isParameter("REUSE_SYMBOLIC_FACTORIZATION"))
+  {
+    outparams.set<bool>(
+        "reuse_symbolic_factorization", inparams.get<bool>("REUSE_SYMBOLIC_FACTORIZATION"));
   }
 
   return outparams;

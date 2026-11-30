@@ -24,6 +24,7 @@
 #include "4C_solver_nonlin_nox_group_prepostoperator.hpp"
 #include "4C_solver_nonlin_nox_solver_linesearchbased.hpp"
 #include "4C_structure_new_dbc.hpp"
+#include "4C_structure_new_error_evaluator.hpp"
 #include "4C_structure_new_impl_generic.hpp"
 #include "4C_structure_new_model_evaluator_data.hpp"
 #include "4C_structure_new_model_evaluator_manager.hpp"
@@ -91,16 +92,13 @@ void Solid::ModelEvaluator::Meshtying::setup()
   strategy_ptr_ =
       factory.build_strategy(cparams, poro_source, poro_target, dof_offset(), interfaces);
 
-  // build the search tree
-  factory.build_search_tree(interfaces);
-
   // ---------------------------------------------------------------------
   // final touches to the meshtying strategy
   // ---------------------------------------------------------------------
   strategy_ptr_->store_dirichlet_status(integrator().get_dbc().get_dbc_map_extractor());
   strategy_ptr_->set_state(Mortar::state_new_displacement, integrator().get_dbc().get_zeros());
   strategy_ptr_->save_reference_state(integrator().get_dbc().get_zeros_ptr());
-  strategy_ptr_->evaluate_reference_state();
+  strategy_ptr_->evaluate_reference_state(global_state().get_delta_time()[0]);
   strategy_ptr_->inttime_init();
   set_time_integration_info(*strategy_ptr_);
   strategy_ptr_->redistribute_meshtying();
@@ -283,7 +281,8 @@ void Solid::ModelEvaluator::Meshtying::assemble_jacobian(
 
 /*----------------------------------------------------------------------*
  *----------------------------------------------------------------------*/
-const std::shared_ptr<CONTACT::MtAbstractStrategy>& Solid::ModelEvaluator::Meshtying::strategy_ptr()
+const std::shared_ptr<CONTACT::Meshtying::AbstractStrategy>&
+Solid::ModelEvaluator::Meshtying::strategy_ptr()
 {
   check_init_setup();
   return strategy_ptr_;
@@ -291,7 +290,7 @@ const std::shared_ptr<CONTACT::MtAbstractStrategy>& Solid::ModelEvaluator::Mesht
 
 /*----------------------------------------------------------------------*
  *----------------------------------------------------------------------*/
-CONTACT::MtAbstractStrategy& Solid::ModelEvaluator::Meshtying::strategy()
+CONTACT::Meshtying::AbstractStrategy& Solid::ModelEvaluator::Meshtying::strategy()
 {
   check_init_setup();
   return *strategy_ptr_;
@@ -299,7 +298,7 @@ CONTACT::MtAbstractStrategy& Solid::ModelEvaluator::Meshtying::strategy()
 
 /*----------------------------------------------------------------------*
  *----------------------------------------------------------------------*/
-const CONTACT::MtAbstractStrategy& Solid::ModelEvaluator::Meshtying::strategy() const
+const CONTACT::Meshtying::AbstractStrategy& Solid::ModelEvaluator::Meshtying::strategy() const
 {
   check_init_setup();
   return *strategy_ptr_;
@@ -348,7 +347,7 @@ void Solid::ModelEvaluator::Meshtying::run_pre_apply_jacobian_inverse(
     const Core::LinAlg::Vector<double>& xold, const NOX::Nln::Group& grp)
 {
   std::shared_ptr<Core::LinAlg::SparseMatrix> jac_dd = global_state().jacobian_displ_block();
-  const_cast<CONTACT::MtAbstractStrategy&>(strategy())
+  const_cast<CONTACT::Meshtying::AbstractStrategy&>(strategy())
       .run_pre_apply_jacobian_inverse(jac_dd, const_cast<Core::LinAlg::Vector<double>&>(rhs));
 }
 
@@ -358,7 +357,8 @@ void Solid::ModelEvaluator::Meshtying::run_post_apply_jacobian_inverse(
     const Core::LinAlg::Vector<double>& rhs, Core::LinAlg::Vector<double>& result,
     const Core::LinAlg::Vector<double>& xold, const NOX::Nln::Group& grp)
 {
-  const_cast<CONTACT::MtAbstractStrategy&>(strategy()).run_post_apply_jacobian_inverse(result);
+  const_cast<CONTACT::Meshtying::AbstractStrategy&>(strategy())
+      .run_post_apply_jacobian_inverse(result);
 }
 
 /*----------------------------------------------------------------------------*
@@ -463,6 +463,25 @@ void Solid::ModelEvaluator::Meshtying::remove_condensed_contributions_from_rhs(
 
 /*----------------------------------------------------------------------*
  *----------------------------------------------------------------------*/
+void Solid::ModelEvaluator::Meshtying::determine_analytical_error(
+    const Solid::ErrorEvaluator::Parameters& parameters, Solid::ErrorEvaluator::Results& results)
+{
+  FOUR_C_ASSERT_ALWAYS(!strategy().is_penalty(),
+      "Analytical Lagrange multiplier error evaluation requires a Lagrange multiplier meshtying "
+      "strategy.");
+
+  const int function_id = parameters.evaluate_error_analytical_lagrange_multiplier_function_id;
+
+  if (parameters.evaluate_error_analytical && function_id != -1)
+  {
+    results.integrated_squared_error_lagrange_multipliers =
+        strategy().evaluate_lagrange_multiplier_error_squared(
+            function_id, global_state().get_time_np());
+  }
+}
+
+/*----------------------------------------------------------------------*
+ *----------------------------------------------------------------------*/
 void Solid::ModelEvaluator::Meshtying::write_restart(
     Core::IO::DiscretizationWriter& iowriter, const bool& forced_writerestart) const
 {
@@ -490,12 +509,19 @@ void Solid::ModelEvaluator::Meshtying::read_restart(Core::IO::DiscretizationRead
 /*----------------------------------------------------------------------*
  *----------------------------------------------------------------------*/
 void Solid::ModelEvaluator::Meshtying::set_time_integration_info(
-    CONTACT::MtAbstractStrategy& strategy) const
+    CONTACT::Meshtying::AbstractStrategy& strategy) const
 {
-  const Solid::DynamicType dyntype = tim_int().get_data_sdyn().get_dynamic_type();
-  const double time_fac = integrator().get_int_param();
+  strategy.set_time_integration_info(integrator().get_int_param());
+}
 
-  strategy.set_time_integration_info(time_fac, dyntype);
+/*----------------------------------------------------------------------*
+ *----------------------------------------------------------------------*/
+double Solid::ModelEvaluator::Meshtying::evaluate_lagrange_multiplier_error_squared(
+    const int analytical_function_id, const double time)
+{
+  check_init_setup();
+
+  return strategy().evaluate_lagrange_multiplier_error_squared(analytical_function_id, time);
 }
 
 FOUR_C_NAMESPACE_CLOSE

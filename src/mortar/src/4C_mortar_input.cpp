@@ -37,36 +37,6 @@ std::vector<Core::IO::InputSpec> Mortar::valid_parameters()
               {.description = "Type of employed set of shape functions",
                   .default_value = shape_dual}),
 
-          deprecated_selection<Mortar::SearchAlgorithm>("SEARCH_ALGORITHM",
-              {
-                  {"BruteForce", search_bfele},
-                  {"bruteforce", search_bfele},
-                  {"BruteForceEleBased", search_bfele},
-                  {"bruteforceelebased", search_bfele},
-                  {"BinaryTree", search_binarytree},
-                  {"Binarytree", search_binarytree},
-                  {"binarytree", search_binarytree},
-              },
-              {.description = "Type of contact search", .default_value = search_binarytree}),
-
-
-          deprecated_selection<Mortar::BinaryTreeUpdateType>("BINARYTREE_UPDATETYPE",
-              {
-                  {"BottomUp", binarytree_bottom_up},
-                  {"TopDown", binarytree_top_down},
-              },
-              {.description = "Type of binary tree update, which is either a bottom up or a top "
-                              "down approach.",
-                  .default_value = binarytree_bottom_up}),
-
-          parameter<double>("SEARCH_PARAM",
-              {.description = "Radius / Bounding volume inflation for contact search",
-                  .default_value = 0.3}),
-
-          parameter<bool>("SEARCH_USE_AUX_POS",
-              {.description = "If chosen auxiliary position is used for computing dops",
-                  .default_value = true}),
-
           deprecated_selection<Mortar::LagMultQuad>("LM_QUAD",
               {
                   {"undefined", lagmult_undefined},

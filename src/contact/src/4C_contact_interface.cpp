@@ -28,15 +28,17 @@
 #include "4C_linalg_utils_densematrix_multiply.hpp"
 #include "4C_linalg_utils_sparse_algebra_create.hpp"
 #include "4C_linalg_utils_sparse_algebra_manipulation.hpp"
-#include "4C_mortar_binarytree.hpp"
 #include "4C_mortar_defines.hpp"
 #include "4C_mortar_dofset.hpp"
 #include "4C_mortar_projector.hpp"
 #include "4C_rebalance_graph_based.hpp"
 #include "4C_scatra_ele_parameter_boundary.hpp"
+#include "4C_utils_exceptions.hpp"
 
 #include <Teuchos_Time.hpp>
 #include <Teuchos_TimeMonitor.hpp>
+
+#include <algorithm>
 
 FOUR_C_NAMESPACE_OPEN
 
@@ -412,7 +414,7 @@ void CONTACT::Interface::add_element(std::shared_ptr<CONTACT::Element> cele)
 /*----------------------------------------------------------------------*
  *----------------------------------------------------------------------*/
 void CONTACT::Interface::update_parallel_layout_and_data_structures(const bool perform_rebalancing,
-    const bool enforce_ghosting_update, const int maxdof, const double meanVelocity)
+    const bool enforce_ghosting_update, const int maxdof, const double mean_displacement_increment)
 {
   if (perform_rebalancing)
   {
@@ -426,7 +428,7 @@ void CONTACT::Interface::update_parallel_layout_and_data_structures(const bool p
     if (!filled()) fill_complete_new(false, maxdof);
 
     // Finalize interface maps
-    extend_interface_ghosting_safely(meanVelocity);
+    extend_interface_ghosting_safely(mean_displacement_increment);
     fill_complete_new(true, maxdof);
   }
 
@@ -495,7 +497,7 @@ void CONTACT::Interface::fill_complete_new(const bool isFinalParallelDistributio
 
 /*----------------------------------------------------------------------*
  *----------------------------------------------------------------------*/
-void CONTACT::Interface::extend_interface_ghosting_safely(const double meanVelocity)
+void CONTACT::Interface::extend_interface_ghosting_safely(const double mean_displacement_increment)
 {
   if (discret().node_col_map() == nullptr) FOUR_C_THROW("NodeColMap not set.");
   if (discret().element_col_map() == nullptr) FOUR_C_THROW("ElementColMap not set.");
@@ -655,7 +657,7 @@ void CONTACT::Interface::extend_interface_ghosting_safely(const double meanVeloc
       // Create the binning strategy
       auto binningstrategy =
           setup_binning_strategy(Global::Problem::instance()->binning_strategy_params(),
-              meanVelocity, Global::Problem::instance()->output_control_file(),
+              mean_displacement_increment, Global::Problem::instance()->output_control_file(),
               Global::Problem::instance()->spatial_approximation_type());
 
       // fill target and source elements into bins
@@ -738,12 +740,10 @@ void CONTACT::Interface::redistribute()
   //**********************************************************************
   // perform contact search (still with non-optimal distribution)
   initialize();
-  if (search_alg() == Mortar::search_bfele)
-    evaluate_search_brute_force(search_param());
-  else if (search_alg() == Mortar::search_binarytree)
+  if (self_contact())
     evaluate_search_binarytree();
   else
-    FOUR_C_THROW("Invalid search algorithm");
+    evaluate_bounding_volume_hierarchy();
 
   // split source element row map and build redundant vector of
   // all close / non-close source node ids on all procs
@@ -1133,80 +1133,33 @@ void CONTACT::Interface::collect_distribution_data(int& numColElements, int& num
  *----------------------------------------------------------------------*/
 void CONTACT::Interface::create_search_tree()
 {
-  // binary tree search
-  if (search_alg() == Mortar::search_binarytree)
+  if (self_contact())
   {
-    //*****SELF CONTACT*****
-    if (self_contact())
+    // set state in interface to initialize all kinds of quantities
+    Core::LinAlg::Vector<double> zero(*idiscret_->dof_row_map());
+    set_state(Mortar::state_new_displacement, zero);
+
+    // create fully overlapping map of all contact elements
+    std::shared_ptr<Core::LinAlg::Map> elefullmap =
+        Core::LinAlg::allreduce_e_map(*idiscret_->element_row_map());
+
+    // create binary tree object for self contact search
+    if (!two_half_pass())
     {
-      // set state in interface to initialize all kinds of quantities
-      Core::LinAlg::Vector<double> zero(*idiscret_->dof_row_map());
-      set_state(Mortar::state_new_displacement, zero);
-
-      // create fully overlapping map of all contact elements
-      std::shared_ptr<Core::LinAlg::Map> elefullmap =
-          Core::LinAlg::allreduce_e_map(*idiscret_->element_row_map());
-
-      // create binary tree object for self contact search
-      if (!two_half_pass())
-      {
-        // (NOTE THAT SELF CONTACT SEARCH IS NOT YET FULLY PARALLELIZED!)
-        binarytreeself_ = std::make_shared<CONTACT::SelfBinaryTree>(
-            discret(), interface_params(), elefullmap, n_dim(), search_param());
-      }
-      else
-      {
-        // if we use the two half pass algorithm, we use the unbiased self binary tree
-        // implementation
-        binarytreeself_ = std::make_shared<CONTACT::UnbiasedSelfBinaryTree>(
-            discret(), interface_params(), elefullmap, n_dim(), search_param());
-      }
-      // initialize the self binary tree
-      binarytreeself_->init();
+      // (NOTE THAT SELF CONTACT SEARCH IS NOT YET FULLY PARALLELIZED!)
+      binarytreeself_ = std::make_shared<CONTACT::SelfBinaryTree>(discret(), interface_params(),
+          elefullmap, n_dim(), geometric_search_params_ptr_->bounding_volume_inflation_factor);
     }
-    //*****TWO BODY CONTACT*****
     else
     {
-      std::shared_ptr<Core::LinAlg::Map> melefullmap = nullptr;
-      switch (interface_data_->get_extend_ghosting())
-      {
-        case Mortar::ExtendGhosting::roundrobin:
-        case Mortar::ExtendGhosting::binning:
-        {
-          melefullmap = melecolmap_;
-          break;
-        }
-        case Mortar::ExtendGhosting::redundant_all:
-        case Mortar::ExtendGhosting::redundant_target:
-        {
-          melefullmap = Core::LinAlg::allreduce_e_map(*melerowmap_);
-          break;
-        }
-        default:
-        {
-          FOUR_C_THROW("Chosen parallel strategy not supported!");
-          break;
-        }
-      }
-
-      {
-        // get update type of binary tree
-        auto updatetype = Teuchos::getIntegralValue<Mortar::BinaryTreeUpdateType>(
-            interface_params(), "BINARYTREE_UPDATETYPE");
-
-        // create binary tree object for contact search and setup tree
-        binarytree_ = std::make_shared<Mortar::BinaryTree>(discret(), selecolmap_, melefullmap,
-            n_dim(), search_param(), updatetype, search_use_aux_pos());
-        // initialize the binary tree
-        binarytree_->init();
-      }
+      // if we use the two half pass algorithm, we use the unbiased self binary tree
+      // implementation
+      binarytreeself_ =
+          std::make_shared<CONTACT::UnbiasedSelfBinaryTree>(discret(), interface_params(),
+              elefullmap, n_dim(), geometric_search_params_ptr_->bounding_volume_inflation_factor);
     }
-  }
-
-  // no binary tree search
-  else
-  {
-    if (self_contact()) FOUR_C_THROW("Binarytree search needed for self contact");
+    // initialize the self binary tree
+    binarytreeself_->init();
   }
 }
 
@@ -1522,12 +1475,10 @@ void CONTACT::Interface::pre_evaluate(const int& step, const int& iter)
   //**********************************************************************
   // search algorithm
   //**********************************************************************
-  if (search_alg() == Mortar::search_bfele)
-    evaluate_search_brute_force(search_param());
-  else if (search_alg() == Mortar::search_binarytree)
+  if (self_contact())
     evaluate_search_binarytree();
   else
-    FOUR_C_THROW("Invalid search algorithm");
+    evaluate_bounding_volume_hierarchy();
 
   // set global vector of cn values
   set_cn_ct_values(iter);
@@ -5289,37 +5240,28 @@ bool CONTACT::Interface::evaluate_search_binarytree()
   // the search. Then the dynamic target/source assignment routine update_target_source_sets() is
   // called and the new source nodes' data containers are initialized.
   // *********************************************************************
-  if (self_contact())
+  // evaluate search itself
+  binarytreeself_->evaluate_search();
+
+  // update target/source sets of interface
+  update_target_source_sets();
+
+  // initialize node data container
+  // (include source side boundary nodes / crosspoints)
+  for (int i = 0; i < source_col_nodes_bound()->num_my_elements(); ++i)
   {
-    // evaluate search itself
-    binarytreeself_->evaluate_search();
+    int gid = source_col_nodes_bound()->gid(i);
+    Core::Nodes::Node* node = discret().g_node(gid);
+    if (!node) FOUR_C_THROW("Cannot find node with gid {}", gid);
+    auto* target_node = dynamic_cast<Mortar::Node*>(node);
 
-    // update target/source sets of interface
-    update_target_source_sets();
-
-    // initialize node data container
-    // (include source side boundary nodes / crosspoints)
-    for (int i = 0; i < source_col_nodes_bound()->num_my_elements(); ++i)
-    {
-      int gid = source_col_nodes_bound()->gid(i);
-      Core::Nodes::Node* node = discret().g_node(gid);
-      if (!node) FOUR_C_THROW("Cannot find node with gid {}", gid);
-      auto* target_node = dynamic_cast<Mortar::Node*>(node);
-
-      // initialize container if not yet initialized before
-      target_node->initialize_data_container();
-    }
-
-    // no initialization of element data container as this would
-    // possibly destroy the information on search elements again
-    // (this was already done in set_element_areas())
-  }
-  else
-  {
-    // call mortar routine
-    Mortar::Interface::evaluate_search_binarytree();
+    // initialize container if not yet initialized before
+    target_node->initialize_data_container();
   }
 
+  // no initialization of element data container as this would
+  // possibly destroy the information on search elements again
+  // (this was already done in set_element_areas())
   return true;
 }
 
@@ -6270,6 +6212,7 @@ void CONTACT::Interface::evaluate_relative_movement(
 
   // parameters
   double pp = interface_params().get<double>("PENALTYPARAM");
+  const bool use_frictionless_first = interface_params().get<bool>("FRLESS_FIRST");
 
   // loop over all source row nodes on the current interface
   for (int i = 0; i < source_row_nodes()->num_my_elements(); ++i)
@@ -6342,14 +6285,33 @@ void CONTACT::Interface::evaluate_relative_movement(
 
     if (activeinfuture)
     {
+      const bool is_first_contact_step = not cnode->data().active_old();
+
+      // A node that was not active in the last converged time step has no meaningful old mortar
+      // mappings, which means that no jump can be calculated. However, if the first contact step is
+      // considered frictionless, the jump computation is not required.
+      const bool skip_jump_evaluation = (is_first_contact_step and use_frictionless_first);
+
+      // If the jump is not required, we can skip the computation and set the jump to zero.
+      if (skip_jump_evaluation)
+      {
+        std::fill_n(cnode->fri_data().jump(), n_dim(), 0.0);
+        auto& deriv_jump = cnode->fri_data().get_deriv_jump();
+        deriv_jump.clear();
+        deriv_jump.resize(cnode->num_dof());
+        continue;
+      }
+
+      // if the jump is required, it must be computable, i.e. we need history of the mortar
+      // mappings:
+      FOUR_C_ASSERT_ALWAYS(not cnode->fri_data().get_d_old().empty(),
+          "Error in Interface::evaluate_relative_movement(): No old D-Map!");
+
+
       Core::Gen::Pairedvector<int, double>& dmap = cnode->mo_data().get_d();
       Core::Gen::Pairedvector<int, double>& dmapold = cnode->fri_data().get_d_old();
 
       std::set<int> source_nodes = cnode->fri_data().get_source_nodes();
-
-      // check if there are entries in the old D map
-      if (dmapold.size() < 1)
-        FOUR_C_THROW("Error in Interface::evaluate_relative_movement(): No old D-Map!");
 
       std::map<int, double>::iterator colcurr;
       std::set<int>::iterator s_curr;
@@ -6433,11 +6395,9 @@ void CONTACT::Interface::evaluate_relative_movement(
       // linearization of jump vector
 
       // reset derivative map of jump
-      for (auto& j : cnode->fri_data().get_deriv_jump())
-      {
-        j.clear();
-      }
-      (cnode->fri_data().get_deriv_jump()).resize(0);
+      auto& deriv_jump = cnode->fri_data().get_deriv_jump();
+      deriv_jump.clear();
+      deriv_jump.resize(cnode->num_dof());
 
       /*** 01  **********************************************************/
 

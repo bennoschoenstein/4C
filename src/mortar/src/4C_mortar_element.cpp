@@ -9,12 +9,16 @@
 
 #include "4C_comm_pack_helpers.hpp"
 #include "4C_contact_nitsche_utils.hpp"
+#include "4C_fem_geometry_element_volume.hpp"
+#include "4C_global_data.hpp"
 #include "4C_linalg_serialdensematrix.hpp"
 #include "4C_linalg_serialdensevector.hpp"
 #include "4C_mat_so3_material.hpp"
 #include "4C_material_base.hpp"
 #include "4C_mortar_node.hpp"
+#include "4C_mortar_paramsinterface.hpp"
 #include "4C_solid_ele_surface.hpp"
+#include "4C_utils_function.hpp"
 
 #include <memory>
 
@@ -219,7 +223,6 @@ void Mortar::Element::pack(Core::Communication::PackBuffer& data) const
 
   // mesh size
   add_to_pack(data, traceHE_);
-  add_to_pack(data, traceHCond_);
 
   return;
 }
@@ -278,7 +281,6 @@ void Mortar::Element::unpack(Core::Communication::UnpackBuffer& buffer)
 
   // mesh size
   extract_from_pack(buffer, traceHE_);
-  extract_from_pack(buffer, traceHCond_);
 }
 
 /*----------------------------------------------------------------------*
@@ -300,8 +302,108 @@ int Mortar::Element::evaluate(Teuchos::ParameterList& params,
     Core::LinAlg::SerialDenseVector& elevec1, Core::LinAlg::SerialDenseVector& elevec2,
     Core::LinAlg::SerialDenseVector& elevec3)
 {
-  FOUR_C_THROW("Mortar::Element::Evaluate not implemented!");
-  return -1;
+  const auto action = params.get<Mortar::ActionType>("action");
+
+  if (action == Mortar::eval_lagrange_multiplier_analytical_error)
+  {
+    FOUR_C_ASSERT_ALWAYS(
+        elevec1.length() == 1, "Expected exactly one scalar for the mortar analytical error.");
+
+    elevec1(0) = 0.0;
+    if (is_source()) elevec1(0) = evaluate_lagrange_multiplier_error_squared(params);
+
+    return 0;
+  }
+
+  FOUR_C_THROW("Unknown mortar element action.");
+}
+
+/*----------------------------------------------------------------------*
+ *----------------------------------------------------------------------*/
+double Mortar::Element::evaluate_lagrange_multiplier_error_squared(
+    const Teuchos::ParameterList& params) const
+{
+  FOUR_C_ASSERT(
+      is_source(), "The Lagrange multiplier error must be evaluated on a source element.");
+
+  const auto* analytical_lagrange_multiplier =
+      params.get<const Core::Utils::FunctionOfSpaceTime*>("analytical_function");
+  const double time = params.get<double>("time");
+  const auto lm_shape_function = params.get<Mortar::ShapeFcn>("lm_shape_function");
+  const auto lm_interpolation = params.get<Mortar::LagMultQuad>("lm_interpolation");
+
+  FOUR_C_ASSERT_ALWAYS(
+      lm_shape_function != Mortar::shape_none && lm_shape_function != Mortar::shape_undefined,
+      "No valid Lagrange multiplier shape function was specified.");
+
+  const int num_nodes = num_node();
+  const int spatial_dimension = n_dim();
+  const int parametric_dimension = spatial_dimension - 1;
+
+  Core::LinAlg::SerialDenseMatrix nodal_lagrange_multiplier(3, num_nodes, true);
+  get_nodal_lag_mult(nodal_lagrange_multiplier);
+  Core::LinAlg::SerialDenseVector lm_shape_values(num_nodes, true);
+  Core::LinAlg::SerialDenseMatrix lm_shape_derivatives(num_nodes, parametric_dimension, true);
+  Mortar::ElementIntegrator integrator(shape());
+
+  double error_squared = 0.0;
+
+  for (int gp = 0; gp < integrator.n_gp(); ++gp)
+  {
+    const std::array<double, 2> xi{integrator.coordinate(gp, 0), integrator.coordinate(gp, 1)};
+    std::array<double, 3> position{};
+    local_to_global(xi.data(), position.data(), 0);
+
+    lm_shape_values.putScalar(0.0);
+    lm_shape_derivatives.putScalar(0.0);
+
+    if (!is_quad() || lm_interpolation == Mortar::lagmult_quad)
+    {
+      evaluate_shape_lag_mult(
+          lm_shape_function, xi.data(), lm_shape_values, lm_shape_derivatives, num_nodes);
+    }
+    else if (lm_interpolation == Mortar::lagmult_lin)
+    {
+      evaluate_shape_lag_mult_lin(
+          lm_shape_function, xi.data(), lm_shape_values, lm_shape_derivatives, num_nodes);
+    }
+    else if (lm_interpolation == Mortar::lagmult_const)
+    {
+      evaluate_shape_lag_mult_const(
+          lm_shape_function, xi.data(), lm_shape_values, lm_shape_derivatives, num_nodes);
+    }
+    else if (lm_interpolation == Mortar::lagmult_pwlin)
+    {
+      FOUR_C_THROW(
+          "L2 error evaluation is not yet implemented for piecewise linear multiplier "
+          "interpolation.");
+    }
+    else
+    {
+      FOUR_C_THROW("Unknown Lagrange multiplier interpolation type.");
+    }
+
+    std::array<double, 3> discrete_lagrange_multiplier{};
+    for (int node = 0; node < num_nodes; ++node)
+      for (int component = 0; component < 3; ++component)
+        discrete_lagrange_multiplier[component] +=
+            lm_shape_values(node) * nodal_lagrange_multiplier(component, node);
+
+    double pointwise_error_squared = 0.0;
+    for (int component = 0; component < spatial_dimension; ++component)
+    {
+      const double analytical_value = analytical_lagrange_multiplier->evaluate(
+          std::span<const double>(position.data(), position.size()), time, component);
+
+      const double difference = discrete_lagrange_multiplier[component] - analytical_value;
+      pointwise_error_squared += difference * difference;
+    }
+
+    const double integration_factor = integrator.weight(gp) * jacobian(xi.data());
+    error_squared += pointwise_error_squared * integration_factor;
+  }
+
+  return error_squared;
 }
 
 /*----------------------------------------------------------------------*
@@ -657,43 +759,6 @@ double Mortar::Element::compute_unit_normal_at_xi(const double* xi, double* n) c
 
 
 /*----------------------------------------------------------------------*
- |  Compute nodal averaged normal at xi                      farah 06/16|
- *----------------------------------------------------------------------*/
-double Mortar::Element::compute_averaged_unit_normal_at_xi(const double* xi, double* n) const
-{
-  // check input
-  if (!xi) FOUR_C_THROW("compute_unit_normal_at_xi called with xi=nullptr");
-  if (!n) FOUR_C_THROW("compute_unit_normal_at_xi called with n=nullptr");
-
-  int nnodes = num_point();
-  Core::LinAlg::SerialDenseVector val(nnodes);
-  Core::LinAlg::SerialDenseMatrix deriv(nnodes, 2, true);
-
-  // get shape function values and derivatives at xi
-  evaluate_shape(xi, val, deriv, nnodes, false);
-
-  // initialize n
-  n[0] = 0.0;
-  n[1] = 0.0;
-  n[2] = 0.0;
-
-  // loop over all nodes of this element
-  for (int i = 0; i < num_node(); ++i)
-  {
-    const Node* mymrtrnode = dynamic_cast<const Node*>(nodes()[i]);
-    n[0] = val[i] * mymrtrnode->mo_data().n()[0];
-    n[1] = val[i] * mymrtrnode->mo_data().n()[1];
-    n[2] = val[i] * mymrtrnode->mo_data().n()[2];
-  }
-
-  const double length = sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
-  if (length < 1e-12) FOUR_C_THROW("Normal of length zero!");
-  for (int i = 0; i < 3; ++i) n[i] /= length;
-
-  return length;
-}
-
-/*----------------------------------------------------------------------*
  |  Compute unit normal derivative at loc. coord. xi          popp 03/09|
  *----------------------------------------------------------------------*/
 void Mortar::Element::deriv_unit_normal_at_xi(
@@ -718,9 +783,9 @@ void Mortar::Element::deriv_unit_normal_at_xi(
 
   // n is cross product of gxi and geta
   std::array<double, 3> n = {0.0, 0.0, 0.0};
-  n[0] = gxi[1] * geta[2] - gxi[2] * geta[1] * normalfac_;
-  n[1] = gxi[2] * geta[0] - gxi[0] * geta[2] * normalfac_;
-  n[2] = gxi[0] * geta[1] - gxi[1] * geta[0] * normalfac_;
+  n[0] = (gxi[1] * geta[2] - gxi[2] * geta[1]) * normalfac_;
+  n[1] = (gxi[2] * geta[0] - gxi[0] * geta[2]) * normalfac_;
+  n[2] = (gxi[0] * geta[1] - gxi[1] * geta[0]) * normalfac_;
 
   // build unit normal
   const double length = sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
@@ -848,6 +913,48 @@ void Mortar::Element::get_nodal_coords_old(
     coord(1, i) = mymrtrnode->x()[1] + mymrtrnode->uold()[1];
     if (n_dim() == 3) coord(2, i) = mymrtrnode->x()[2] + mymrtrnode->uold()[2];
   }
+}
+
+/*----------------------------------------------------------------------*
+ *----------------------------------------------------------------------*/
+Core::GeometricSearch::BoundingVolume Mortar::Element::create_bounding_volume(
+    const double inflation, const bool include_auxiliary_position) const
+{
+  Core::GeometricSearch::BoundingVolume bounding_volume;
+
+  for (int inode = 0; inode < num_node(); ++inode)
+  {
+    const auto* node = dynamic_cast<const Mortar::Node*>(nodes()[inode]);
+    FOUR_C_ASSERT(node != nullptr, "Expected a Mortar::Node.");
+
+    Core::LinAlg::Matrix<3, 1> point;
+    for (int idim = 0; idim < 3; ++idim) point(idim) = node->xspatial()[idim];
+
+    bounding_volume.add_point(point);
+
+    if (include_auxiliary_position && is_source())
+    {
+      std::array<double, 2> xi = {0.0, 0.0};
+      std::array<double, 3> current_normal = {0.0, 0.0, 0.0};
+      local_coordinates_of_node(inode, xi.data());
+      compute_unit_normal_at_xi(xi.data(), current_normal.data());
+
+      double projection = 0.0;
+      for (int dim = 0; dim < n_dim(); ++dim)
+        projection +=
+            (node->x()[dim] + node->uold()[dim] - node->xspatial()[dim]) * current_normal[dim];
+
+      Core::LinAlg::Matrix<3, 1> auxiliary_position = point;
+      for (int dim = 0; dim < n_dim(); ++dim)
+        auxiliary_position(dim) += projection * current_normal[dim];
+
+      bounding_volume.add_point(auxiliary_position);
+    }
+  }
+
+  bounding_volume.extend_boundaries(inflation);
+
+  return bounding_volume;
 }
 
 /*----------------------------------------------------------------------*
@@ -1102,82 +1209,17 @@ void Mortar::Element::deriv_jacobian(
 }
 
 /*----------------------------------------------------------------------*
- |  Compute length / area of the element                      popp 12/07|
  *----------------------------------------------------------------------*/
 double Mortar::Element::compute_area() const
 {
-  double area = 0.0;
-  Core::FE::CellType dt = shape();
+  Core::LinAlg::SerialDenseMatrix coord(3, num_point());
+  get_nodal_coords(coord);
 
-  // 2D linear case (2noded line element)
-  if (dt == Core::FE::CellType::line2)
-  {
-    // no integration necessary (constant Jacobian)
-    Core::LinAlg::SerialDenseMatrix coord(3, num_point());
-    get_nodal_coords(coord);
+  Core::LinAlg::SerialDenseVector weights(num_node());
+  for (int inode = 0; inode < num_node(); ++inode)
+    weights(inode) = dynamic_cast<const Mortar::Node*>(nodes()[inode])->nurbs_w();
 
-    // build vector between the two nodes
-    std::array<double, 3> tang = {0.0, 0.0, 0.0};
-    for (int k = 0; k < 3; ++k)
-    {
-      tang[k] = coord(k, 1) - coord(k, 0);
-    }
-    area = sqrt(tang[0] * tang[0] + tang[1] * tang[1] + tang[2] * tang[2]);
-  }
-
-  // 3D linear case (3noded triangular element)
-  else if (dt == Core::FE::CellType::tri3)
-  {
-    // no integration necessary (constant Jacobian)
-    Core::LinAlg::SerialDenseMatrix coord(3, num_point());
-    get_nodal_coords(coord);
-
-    // build vectors between the three nodes
-    std::array<double, 3> t1 = {0.0, 0.0, 0.0};
-    std::array<double, 3> t2 = {0.0, 0.0, 0.0};
-    for (int k = 0; k < 3; ++k)
-    {
-      t1[k] = coord(k, 1) - coord(k, 0);
-      t2[k] = coord(k, 2) - coord(k, 0);
-    }
-
-    // cross product of t1 and t2
-    std::array<double, 3> t1xt2 = {0.0, 0.0, 0.0};
-    t1xt2[0] = t1[1] * t2[2] - t1[2] * t2[1];
-    t1xt2[1] = t1[2] * t2[0] - t1[0] * t2[2];
-    t1xt2[2] = t1[0] * t2[1] - t1[1] * t2[0];
-    area = 0.5 * sqrt(t1xt2[0] * t1xt2[0] + t1xt2[1] * t1xt2[1] + t1xt2[2] * t1xt2[2]);
-  }
-
-  // 2D quadratic case   (3noded line element)
-  // 3D bilinear case    (4noded quadrilateral element)
-  // 3D quadratic case   (6noded triangular element)
-  // 3D serendipity case (8noded quadrilateral element)
-  // 3D biquadratic case (9noded quadrilateral element)
-  else if (dt == Core::FE::CellType::line3 || dt == Core::FE::CellType::quad4 ||
-           dt == Core::FE::CellType::tri6 || dt == Core::FE::CellType::quad8 ||
-           dt == Core::FE::CellType::quad9 || dt == Core::FE::CellType::nurbs2 ||
-           dt == Core::FE::CellType::nurbs3 || dt == Core::FE::CellType::nurbs4 ||
-           dt == Core::FE::CellType::nurbs8 || dt == Core::FE::CellType::nurbs9)
-  {
-    // Gauss quadrature with correct num_gp and Dim
-    Mortar::ElementIntegrator integrator(dt);
-    double detg = 0.0;
-
-    // loop over all Gauss points, build Jacobian and compute area
-    for (int j = 0; j < integrator.n_gp(); ++j)
-    {
-      double gpc[2] = {integrator.coordinate(j, 0), integrator.coordinate(j, 1)};
-      detg = jacobian(gpc);
-      area += integrator.weight(j) * detg;
-    }
-  }
-
-  // other cases not implemented yet
-  else
-    FOUR_C_THROW("Area computation not implemented for this type of Mortar::Element");
-
-  return area;
+  return Core::Geo::element_volume(shape(), coord, knots(), weights);
 }
 
 
@@ -1656,11 +1698,6 @@ void Mortar::Element::estimate_nitsche_trace_max_eigenvalue(
   else
     traceHE_ = 1.0 / surf->estimate_nitsche_trace_max_eigenvalue(
                          mo_data().parent_disp(), mo_data().parent_scalar(), mat_eval_context);
-
-  if (parent_element()->num_material() > 1)
-    if (parent_element()->material(1)->material_type() == Core::Materials::m_thermo_fourier)
-      traceHCond_ = 1.0 / surf->estimate_nitsche_trace_max_eigenvalue_tsi(
-                              mat_eval_context, mo_data().parent_disp());
 }
 
 

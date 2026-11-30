@@ -276,8 +276,11 @@ void CONTACT::Interface::assemble_reg_tangent_forces_penalty()
 
     if (cnode->active() == false)
     {
-      // do nothing
       cnode->fri_data().slip() = false;
+
+      // A node that comes into contact again must not start from its traction of a previous
+      // contact period
+      for (int i = 0; i < numdof; i++) cnode->fri_data().traction()[i] = 0.0;
     }
     else if (cnode->active() == true &&
              ((abs(maxtantrac) - magnitude >= 0) or ftype == CONTACT::FrictionType::stick))
@@ -1308,17 +1311,22 @@ void CONTACT::Interface::assemble_lin_d(Core::LinAlg::SparseMatrix& lindglobal, 
   // we compute (LinD)_kc = D_jk,c * z_j
   /**********************************************************************/
 
+  // D is lumped for dual linear LM (see Mortar::Interface::assemble_d()), so are its derivatives
+  const bool nonsmooth = interface_params().get<bool>("NONSMOOTH_GEOMETRIES");
+  const bool lagmultlin = (Teuchos::getIntegralValue<Mortar::LagMultQuad>(
+                               interface_params(), "LM_QUAD") == Mortar::lagmult_lin);
+  const bool lumped_d =
+      not nonsmooth and
+      (shapefcn_ == Mortar::shape_dual or shapefcn_ == Mortar::shape_petrovgalerkin) and lagmultlin;
+
   // loop over all LM source nodes (row map)
   for (int j = 0; j < snoderowmap_->num_my_elements(); ++j)
   {
     int gid = snoderowmap_->gid(j);
     Core::Nodes::Node* node = idiscret_->g_node(gid);
     if (!node) FOUR_C_THROW("Cannot find node with gid %", gid);
-    Node* cnode = dynamic_cast<Node*>(node);
-    int dim = cnode->num_dof();
-
-    // Mortar matrix D and M derivatives
-    std::map<int, std::map<int, double>>& dderiv = cnode->data().get_deriv_d();
+    auto* cnode = dynamic_cast<CONTACT::Node*>(node);
+    const int ndim = cnode->num_dof();
 
     // current Lagrange multipliers
     double* lm;
@@ -1327,58 +1335,39 @@ void CONTACT::Interface::assemble_lin_d(Core::LinAlg::SparseMatrix& lindglobal, 
     else
       lm = cnode->poro_data().poro_lm();
 
-    // get sizes and iterator start
-    int sourcesize = (int)dderiv.size();
-    std::map<int, std::map<int, double>>::iterator s_curr = dderiv.begin();
-
     /********************************************** LinDMatrix **********/
-    // loop over all DISP source nodes in the DerivD-map of the current LM source node
-    for (int k = 0; k < sourcesize; ++k)
+    // loop over all DISP source nodes k in the DerivD-map of the current LM source node j
+    for (const auto& [k_gid, dderiv_jk] : cnode->data().get_deriv_d())
     {
-      int s_gid = s_curr->first;
-      ++s_curr;
+      Core::Nodes::Node* source_node = idiscret_->g_node(k_gid);
+      if (!source_node) FOUR_C_THROW("Cannot find node with gid %", k_gid);
+      const auto* c_source_node = dynamic_cast<const CONTACT::Node*>(source_node);
 
-      Core::Nodes::Node* source_node = idiscret_->g_node(s_gid);
-      if (!source_node) FOUR_C_THROW("Cannot find node with gid %", s_gid);
-      Node* c_source_node = dynamic_cast<Node*>(source_node);
-
-      // Mortar matrix D derivatives
-      std::map<int, double>& thisdderiv = cnode->data().get_deriv_d()[s_gid];
-      int mapsize = (int)(thisdderiv.size());
-
-      // inner product D_{jk,c} * z_j for index j
-      for (int prodj = 0; prodj < dim; ++prodj)
+      // inner product D_{jk,c} * z_j for each spatial component
+      for (int dim = 0; dim < ndim; ++dim)
       {
-        int row = c_source_node->dofs()[prodj];
-        std::map<int, double>::iterator scolcurr = thisdderiv.begin();
+        const int dof_j = cnode->dofs()[dim];          // LM source node j
+        const int dof_k = c_source_node->dofs()[dim];  // displacement source node k
 
-        // loop over all directional derivative entries
-        for (int c = 0; c < mapsize; ++c)
+        // loop over all directional derivatives D_jk,c
+        for (const auto& [dof_c, dderiv_jk_wrt_c] : dderiv_jk)
         {
-          int col = scolcurr->first;
-          double val = lm[prodj] * (scolcurr->second);
-          ++scolcurr;
+          const double val = lm[dim] * dderiv_jk_wrt_c;
+          if (abs(val) <= 1.0e-12) continue;
 
-          // owner of LM source node can do the assembly, although it actually
-          // might not own the corresponding rows in lindglobal (DISP source node)
-          // (FE_MATRIX automatically takes care of non-local assembly inside!!!)
-          // std::cout << "Assemble LinD: " << row << " " << col << " " << val << std::endl;
-          if (abs(val) > 1.0e-12) lindglobal.fe_assemble(val, row, col);
+          if (lumped_d)
+          {
+            // For lumped D, assemble all contributions into the LM source node row
+            lindglobal.fe_assemble(val, dof_j, dof_c);
+          }
+          else
+          {
+            lindglobal.fe_assemble(val, dof_k, dof_c);
+          }
         }
-
-        // check for completeness of DerivD-Derivatives-iteration
-        if (scolcurr != thisdderiv.end())
-          FOUR_C_THROW("AssembleLinDM: Not all derivative entries of DerivD considered!");
       }
     }
-
-    // check for completeness of DerivD-Source-iteration
-    if (s_curr != dderiv.end())
-      FOUR_C_THROW("AssembleLinDM: Not all DISP source entries of DerivD considered!");
-    /******************************** Finished with LinDMatrix **********/
   }
-
-  return;
 }
 
 
@@ -1753,14 +1742,6 @@ void CONTACT::Interface::assemble_lin_stick(Core::LinAlg::SparseMatrix& linstick
   double frcoeff = 0.;  // the friction coefficient actually used
   bool consistent = false;
 
-#if defined(CONSISTENTSTICK) && defined(CONSISTENTSLIP)
-  FOUR_C_THROW(
-      "It's not reasonable to activate both, the consistent stick and slip branch, "
-      "because both together will lead again to an inconsistent formulation!");
-#endif
-#ifdef CONSISTENTSTICK
-  consistent = true;
-#endif
 
   if (consistent && interface_params().get<bool>("REGULARIZED_NORMAL_CONTACT"))
     FOUR_C_THROW("no consistent stick for regularized contact");
@@ -2860,19 +2841,8 @@ void CONTACT::Interface::assemble_lin_slip(Core::LinAlg::SparseMatrix& linslipLM
           double valtxi1 = ((ztxi + ct * jumptxi) / euclidean * ztxi) * txi[dim];
           double valtxi3 = (zteta + ct * jumpteta) / euclidean * ztxi * teta[dim];
 
-#ifdef CONSISTENTSLIP
-          valtxi0 = valtxi0 / (znor - cn * wgap);
-          valtxi1 = valtxi1 / (znor - cn * wgap);
-          valtxi3 = valtxi3 / (znor - cn * wgap);
-
-          // Additional term
-          valtxi0 -= euclidean * ztxi / pow(znor - cn * wgap, 2.0) * n[dim];
-
-          double valtxi2 = -frcoeff * txi[dim];
-#else
           double valtxi2 =
               -frcoeff * (znor - cn * wgap) * txi[dim] - frcoeff * (ztxi + ct * jumptxi) * n[dim];
-#endif
           valtxi = valtxi0 + valtxi1 + valtxi2 + valtxi3;
 
           double valteta = 0.0;
@@ -2881,19 +2851,8 @@ void CONTACT::Interface::assemble_lin_slip(Core::LinAlg::SparseMatrix& linslipLM
             double valteta0 = euclidean * teta[dim];
             double valteta1 = ((ztxi + ct * jumptxi) / euclidean * zteta) * txi[dim];
             double valteta3 = (zteta + ct * jumpteta) / euclidean * zteta * teta[dim];
-#ifdef CONSISTENTSLIP
-            valteta0 = valteta0 / (znor - cn * wgap);
-            valteta1 = valteta1 / (znor - cn * wgap);
-            valteta3 = valteta3 / (znor - cn * wgap);
-
-            // Additional term
-            valteta0 -= euclidean * zteta / pow(znor - cn * wgap, 2.0) * n[dim];
-
-            double valteta2 = -frcoeff * teta[dim];
-#else
             double valteta2 = -frcoeff * (znor - cn * wgap) * teta[dim] -
                               frcoeff * (zteta + ct * jumpteta) * n[dim];
-#endif
             valteta = valteta0 + valteta1 + valteta2 + valteta3;
           }
 
@@ -2925,13 +2884,8 @@ void CONTACT::Interface::assemble_lin_slip(Core::LinAlg::SparseMatrix& linslipLM
           std::vector<int> lm(Interface::n_dim());
           std::vector<int> lmowner(Interface::n_dim());
 
-#ifdef CONSISTENTSLIP
-          double valuetxi1 =
-              -(euclidean)*ztxi / (znor - cn * wgap) + frcoeff * (ztxi + ct * jumptxi);
-#else
           double valuetxi1 =
               -(euclidean)*ztxi + (frcoeff * (znor - cn * wgap)) * (ztxi + ct * jumptxi);
-#endif
 
           for (int j = 0; j < Interface::n_dim(); j++)
           {
@@ -2942,13 +2896,8 @@ void CONTACT::Interface::assemble_lin_slip(Core::LinAlg::SparseMatrix& linslipLM
 
           if (Interface::n_dim() == 3)
           {
-#ifdef CONSISTENTSLIP
-            double valueteta1 =
-                -(euclidean)*zteta / (znor - cn * wgap) + frcoeff * (zteta + ct * jumpteta);
-#else
             double valueteta1 =
                 -(euclidean)*zteta + (frcoeff * (znor - cn * wgap)) * (zteta + ct * jumpteta);
-#endif
 
             for (int j = 0; j < Interface::n_dim(); j++) rhsnode(j) += valueteta1 * teta[j];
           }
@@ -2959,26 +2908,16 @@ void CONTACT::Interface::assemble_lin_slip(Core::LinAlg::SparseMatrix& linslipLM
           Core::LinAlg::SerialDenseVector rhsnode(Interface::n_dim() - 1);
           std::vector<int> lm(Interface::n_dim() - 1);
           std::vector<int> lmowner(Interface::n_dim() - 1);
-#ifdef CONSISTENTSLIP
-          double valuetxi1 =
-              -(euclidean)*ztxi / (znor - cn * wgap) + frcoeff * (ztxi + ct * jumptxi);
-#else
           double valuetxi1 =
               -(euclidean)*ztxi + (frcoeff * (znor - cn * wgap)) * (ztxi + ct * jumptxi);
-#endif
           rhsnode(0) = valuetxi1;
           lm[0] = cnode->dofs()[1];
           lmowner[0] = cnode->owner();
 
           if (Interface::n_dim() == 3)
           {
-#ifdef CONSISTENTSLIP
-            double valueteta1 =
-                -(euclidean)*zteta / (znor - cn * wgap) + frcoeff * (zteta + ct * jumpteta);
-#else
             double valueteta1 =
                 -(euclidean)*zteta + (frcoeff * (znor - cn * wgap)) * (zteta + ct * jumpteta);
-#endif
             rhsnode(1) = valueteta1;
 
             lm[1] = cnode->dofs()[2];
@@ -3069,12 +3008,6 @@ void CONTACT::Interface::assemble_lin_slip(Core::LinAlg::SparseMatrix& linslipLM
               double valteta2 =
                   (zteta + ct * jumpteta) / euclidean * ct * teta[dim] * _colcurr->second * zteta;
 
-#ifdef CONSISTENTSLIP
-              valtxi1 = valtxi1 / (znor - cn * wgap);
-              valteta1 = valteta1 / (znor - cn * wgap);
-              valtxi2 = valtxi2 / (znor - cn * wgap);
-              valteta2 = valteta2 / (znor - cn * wgap);
-#endif
 
               // do not assemble zeros into matrix
               if (constr_direction_ == CONTACT::ConstraintDirection::xyz)
@@ -3097,70 +3030,9 @@ void CONTACT::Interface::assemble_lin_slip(Core::LinAlg::SparseMatrix& linslipLM
                 if (abs(valteta2) > 1.0e-12) linslipDISglobal.assemble(valteta2, row[1], col);
               }
             }
-
-#ifdef CONSISTENTSLIP
-            /*** Additional Terms ***/
-            // normal derivative
-            for (colcurr = dnmap[dim].begin(); colcurr != dnmap[dim].end(); ++colcurr)
-            {
-              int col = colcurr->first;
-              double valtxi =
-                  -euclidean * ztxi * z[dim] / pow(znor - cn * wgap, 2.0) * (colcurr->second);
-              double valteta =
-                  -euclidean * zteta * z[dim] / pow(znor - cn * wgap, 2.0) * (colcurr->second);
-
-              // do not assemble zeros into s matrix
-              if (constr_direction_ == CONTACT::ConstraintDirection::xyz)
-              {
-                for (int j = 0; j < Dim(); j++)
-                {
-                  if (abs(valtxi * txi[j]) > 1.e-12)
-                    linslipDISglobal.Assemble(valtxi * txi[j], cnode->Dofs()[j], col);
-                  if (Dim() == 3)
-                    if (abs(valteta * teta[j]) > 1.e-12)
-                      linslipDISglobal.Assemble(valteta * teta[j], cnode->Dofs()[j], col);
-                }
-              }
-              else
-              {
-                if (abs(valtxi) > 1.0e-12) linslipDISglobal.Assemble(valtxi, row[0], col);
-                if (abs(valteta) > 1.0e-12) linslipDISglobal.Assemble(valteta, row[1], col);
-              }
-            }
-#endif
           }
         }
 
-#ifdef CONSISTENTSLIP
-        /*** Additional Terms ***/
-        // wgap derivative
-        std::map<int, double>& dgmap = cnode->Data().GetDerivG();
-
-        for (colcurr = dgmap.begin(); colcurr != dgmap.end(); ++colcurr)
-        {
-          int col = colcurr->first;
-          double valtxi = +euclidean * ztxi / pow(znor - cn * wgap, 2.0) * cn * (colcurr->second);
-          double valteta = +euclidean * zteta / pow(znor - cn * wgap, 2.0) * cn * (colcurr->second);
-
-          // do not assemble zeros into matrix
-          if (constr_direction_ == CONTACT::ConstraintDirection::xyz)
-          {
-            for (int j = 0; j < Dim(); j++)
-            {
-              if (abs(valtxi * txi[j]) > 1.e-12)
-                linslipDISglobal.Assemble(valtxi * txi[j], cnode->Dofs()[j], col);
-              if (Dim() == 3)
-                if (abs(valteta * teta[j]) > 1.e-12)
-                  linslipDISglobal.Assemble(valteta * teta[j], cnode->Dofs()[j], col);
-            }
-          }
-          else
-          {
-            if (abs(valtxi) > 1.0e-12) linslipDISglobal.Assemble(valtxi, row[0], col);
-            if (abs(valteta) > 1.0e-12) linslipDISglobal.Assemble(valteta, row[1], col);
-          }
-        }
-#endif
 
 
         /*** 02 ***************** frcoeff*znor*ct*tangent.deriv(jump) ***/
@@ -3209,15 +3081,10 @@ void CONTACT::Interface::assemble_lin_slip(Core::LinAlg::SparseMatrix& linslipLM
               int col = _colcurr->first;
 
               // std::cout << "val " << colcurr->second << std::endl;
-#ifdef CONSISTENTSLIP
-              double valtxi = -frcoeff * ct * txi[dim] * colcurr->second;
-              double valteta = -frcoeff * ct * teta[dim] * colcurr->second;
-#else
               double valtxi =
                   (-1) * (frcoeff * (znor - cn * wgap)) * ct * txi[dim] * _colcurr->second;
               double valteta =
                   (-1) * (frcoeff * (znor - cn * wgap)) * ct * teta[dim] * _colcurr->second;
-#endif
               // do not assemble zeros into matrix
               if (constr_direction_ == CONTACT::ConstraintDirection::xyz)
               {
@@ -3252,9 +3119,6 @@ void CONTACT::Interface::assemble_lin_slip(Core::LinAlg::SparseMatrix& linslipLM
             int col = colcurr->first;
             double val = euclidean * (colcurr->second) * z[j];
 
-#ifdef CONSISTENTSLIP
-            val = val / (znor - cn * wgap);
-#endif
 
             // do not assemble zeros into s matrix
             if (constr_direction_ == CONTACT::ConstraintDirection::xyz)
@@ -3275,9 +3139,6 @@ void CONTACT::Interface::assemble_lin_slip(Core::LinAlg::SparseMatrix& linslipLM
               int col = colcurr->first;
               double val = euclidean * (colcurr->second) * z[j];
 
-#ifdef CONSISTENTSLIP
-              val = val / (znor - cn * wgap);
-#endif
 
               // do not assemble zeros into s matrix
               if (constr_direction_ == CONTACT::ConstraintDirection::xyz)
@@ -3303,10 +3164,6 @@ void CONTACT::Interface::assemble_lin_slip(Core::LinAlg::SparseMatrix& linslipLM
             double valtxi = (ztxi + ct * jumptxi) / euclidean * (colcurr->second) * z[j] * ztxi;
             double valteta = (ztxi + ct * jumptxi) / euclidean * (colcurr->second) * z[j] * zteta;
 
-#ifdef CONSISTENTSLIP
-            valtxi = valtxi / (znor - cn * wgap);
-            valteta = valteta / (znor - cn * wgap);
-#endif
 
             // do not assemble zeros into matrix
             if (constr_direction_ == CONTACT::ConstraintDirection::xyz)
@@ -3341,10 +3198,6 @@ void CONTACT::Interface::assemble_lin_slip(Core::LinAlg::SparseMatrix& linslipLM
               double valteta =
                   (zteta + ct * jumpteta) / euclidean * (colcurr->second) * z[j] * zteta;
 
-#ifdef CONSISTENTSLIP
-              valtxi = valtxi / (znor - cn * wgap);
-              valteta = valteta / (znor - cn * wgap);
-#endif
 
               // do not assemble zeros into matrix
               if (constr_direction_ == CONTACT::ConstraintDirection::xyz)
@@ -3387,10 +3240,6 @@ void CONTACT::Interface::assemble_lin_slip(Core::LinAlg::SparseMatrix& linslipLM
               double valteta =
                   (ztxi + ct * jumptxi) / euclidean * ct * (colcurr->second) * jump[j] * zteta;
 
-#ifdef CONSISTENTSLIP
-              valtxi = valtxi / (znor - cn * wgap);
-              valteta = valteta / (znor - cn * wgap);
-#endif
 
               // do not assemble zeros into s matrix
               if (constr_direction_ == CONTACT::ConstraintDirection::xyz)
@@ -3420,10 +3269,6 @@ void CONTACT::Interface::assemble_lin_slip(Core::LinAlg::SparseMatrix& linslipLM
                 double valteta =
                     (zteta + ct * jumpteta) / euclidean * ct * (colcurr->second) * jump[j] * zteta;
 
-#ifdef CONSISTENTSLIP
-                valtxi = valtxi / (znor - cn * wgap);
-                valteta = valteta / (znor - cn * wgap);
-#endif
 
                 // do not assemble zeros into matrix
                 if (constr_direction_ == CONTACT::ConstraintDirection::xyz)
@@ -3452,11 +3297,7 @@ void CONTACT::Interface::assemble_lin_slip(Core::LinAlg::SparseMatrix& linslipLM
           for (colcurr = dtximap[j].begin(); colcurr != dtximap[j].end(); ++colcurr)
           {
             int col = colcurr->first;
-#ifdef CONSISTENTSLIP
-            double val = -frcoeff * (colcurr->second) * z[j];
-#else
             double val = (-1) * (frcoeff * (znor - cn * wgap)) * (colcurr->second) * z[j];
-#endif
             // do not assemble zeros into matrix
             if (constr_direction_ == CONTACT::ConstraintDirection::xyz)
             {
@@ -3474,11 +3315,7 @@ void CONTACT::Interface::assemble_lin_slip(Core::LinAlg::SparseMatrix& linslipLM
             for (colcurr = dtetamap[j].begin(); colcurr != dtetamap[j].end(); ++colcurr)
             {
               int col = colcurr->first;
-#ifdef CONSISTENTSLIP
-              double val = -frcoeff * (colcurr->second) * z[j];
-#else
               double val = (-1.0) * (frcoeff * (znor - cn * wgap)) * (colcurr->second) * z[j];
-#endif
               // do not assemble zeros into matrix
               if (constr_direction_ == CONTACT::ConstraintDirection::xyz)
               {
@@ -3506,11 +3343,7 @@ void CONTACT::Interface::assemble_lin_slip(Core::LinAlg::SparseMatrix& linslipLM
             for (colcurr = dtximap[j].begin(); colcurr != dtximap[j].end(); ++colcurr)
             {
               int col = colcurr->first;
-#ifdef CONSISTENTSLIP
-              double val = -frcoeff * ct * (colcurr->second) * jump[j];
-#else
               double val = (-1) * (frcoeff * (znor - cn * wgap)) * ct * (colcurr->second) * jump[j];
-#endif
               // do not assemble zeros into matrix
               if (constr_direction_ == CONTACT::ConstraintDirection::xyz)
               {
@@ -3528,12 +3361,8 @@ void CONTACT::Interface::assemble_lin_slip(Core::LinAlg::SparseMatrix& linslipLM
               for (colcurr = dtetamap[j].begin(); colcurr != dtetamap[j].end(); ++colcurr)
               {
                 int col = colcurr->first;
-#ifdef CONSISTENTSLIP
-                double val = -frcoeff * ct * (colcurr->second) * jump[j];
-#else
                 double val =
                     (-1) * (frcoeff * (znor - cn * wgap)) * ct * (colcurr->second) * jump[j];
-#endif
                 // do not assemble zeros into s matrix
                 if (constr_direction_ == CONTACT::ConstraintDirection::xyz)
                 {
@@ -3548,7 +3377,6 @@ void CONTACT::Interface::assemble_lin_slip(Core::LinAlg::SparseMatrix& linslipLM
           }
         }
 
-#ifndef CONSISTENTSLIP
         /*** 6 ******************* -frcoeff.Deriv(n).z(ztan+ct*utan) ***/
         // loop over all dimensions
         for (int j = 0; j < Interface::n_dim(); ++j)
@@ -3605,7 +3433,6 @@ void CONTACT::Interface::assemble_lin_slip(Core::LinAlg::SparseMatrix& linslipLM
             if (abs(valteta) > 1.0e-12) linslipDISglobal.assemble(valteta, row[1], col);
           }
         }
-#endif
       }  // if (frcoeff==0.0)
     }  // loop over all slip nodes of the interface
   }  // Coulomb friction

@@ -20,7 +20,6 @@
 #include <Epetra_CrsMatrix.h>
 #include <Epetra_FECrsMatrix.h>
 
-
 FOUR_C_NAMESPACE_OPEN
 
 namespace Core::LinAlg
@@ -88,6 +87,24 @@ namespace Core::LinAlg
       FE_MATRIX
     };
 
+    /// Whether row capacity can grow while assembling the matrix.
+    enum class StorageProfile
+    {
+      dynamic_profile,
+      static_profile
+    };
+
+    /// Default for row-map/estimated-capacity CRS construction and matrix products.
+    /// Specialized constructors retain their own storage semantics; FE_MATRIX uses dynamic storage.
+    static constexpr StorageProfile default_crs_storage_profile()
+    {
+#ifdef FOUR_C_ENABLE_STATIC_CRS_PROFILE_BY_DEFAULT
+      return StorageProfile::static_profile;
+#else
+      return StorageProfile::dynamic_profile;
+#endif
+    }
+
     /// The following dummy templated constructors will catch all attempts to call any constructor
     /// with arguments that require implicit casting. Therefore you have to instantiate this class
     /// with exactly the types matching one of the constructors
@@ -98,9 +115,20 @@ namespace Core::LinAlg
     SparseMatrix(std::shared_ptr<Core::LinAlg::Graph> crsgraph,
         std::shared_ptr<Core::LinAlg::MultiMapExtractor> dbcmaps);
 
-    /// construction of sparse matrix
+    /// Construct with the configured default CRS profile (FE_MATRIX uses dynamic storage).
     SparseMatrix(const Core::LinAlg::Map& rowmap, const int npr, bool explicitdirichlet = true,
         bool savegraph = false, MatrixType matrixtype = CRS_MATRIX);
+
+    /*! \brief Construct a sparse matrix with the requested row-storage profile.
+     *
+     * With a dynamic profile, @p npr estimates the entries per local row and storage may grow.
+     * With a static profile, @p npr is the fixed capacity of each local row; callers must
+     * reserve enough space for every entry they will insert. Static profiles are supported
+     * only for CRS_MATRIX; requesting one with FE_MATRIX throws because FE assembly must
+     * preserve nonlocal entries. Explicit profiles are independent of the configured default.
+     */
+    SparseMatrix(const Core::LinAlg::Map& rowmap, int npr, StorageProfile profile,
+        bool explicitdirichlet = true, bool savegraph = false, MatrixType matrixtype = CRS_MATRIX);
 
     /// construction of sparse matrix
     SparseMatrix(const Core::LinAlg::Map& rowmap, const Core::LinAlg::Map& colmap, const int npr,
@@ -109,6 +137,11 @@ namespace Core::LinAlg
     /// construction of sparse matrix using an individual estimate for number of non-zeros per row
     SparseMatrix(const Core::LinAlg::Map& rowmap, std::vector<int>& numentries,
         bool explicitdirichlet = true, bool savegraph = false, MatrixType matrixtype = CRS_MATRIX);
+
+    /// Construct with individual row capacities; a static profile is supported only for CRS_MATRIX.
+    SparseMatrix(const Core::LinAlg::Map& rowmap, std::vector<int>& numentries,
+        StorageProfile profile, bool explicitdirichlet = true, bool savegraph = false,
+        MatrixType matrixtype = CRS_MATRIX);
 
     /// construction of sparse matrix
     /*!
@@ -373,18 +406,6 @@ namespace Core::LinAlg
 
     /** \name Utility functions */
     //@{
-    /*! \brief return the internal Epetra_Operator
-
-    The internal Epetra_Operator here is the internal Epetra_CrsMatrix or Epetra_FECrsMatrix. This
-    way the solver can down-cast to Epetra_CrsMatrix or Epetra_FECrsMatrix and access the matrix
-    rows directly.
-
-    \note This method is here for performance reasons.
-   */
-    Epetra_Operator& epetra_operator() override { return *sysmat_; }
-
-    /// return the internal Epetra matrix as Epetra_Operator
-    const Epetra_Operator& epetra_operator() const { return *sysmat_; }
 
     /// return the internal Epetra_CrsMatrix or Epetra_FECrsMatrix
     /// (down-cast from Epetra_CrsMatrix !) (you should not need this!)
@@ -490,7 +511,10 @@ namespace Core::LinAlg
     }
 
     /// Returns the Core::LinAlg::Map object associated with the range of this matrix operator.
-    const Core::LinAlg::Map& range_map() const { return range_map_.sync(sysmat_->RangeMap()); }
+    const Core::LinAlg::Map& range_map() const override
+    {
+      return range_map_.sync(sysmat_->RangeMap());
+    }
 
     /// Returns a pointer to the Epetra_Comm communicator associated with this operator.
     MPI_Comm get_comm() const override;

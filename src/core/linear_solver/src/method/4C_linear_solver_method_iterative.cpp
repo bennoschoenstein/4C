@@ -7,8 +7,10 @@
 
 #include "4C_linear_solver_method_iterative.hpp"
 
+#include "4C_comm_utils.hpp"
 #include "4C_linalg_map.hpp"
 #include "4C_linear_solver_amgnxn_preconditioner.hpp"
+#include "4C_linear_solver_epetra_utils.hpp"
 #include "4C_linear_solver_method_projector.hpp"
 #include "4C_linear_solver_preconditioner_ifpack.hpp"
 #include "4C_linear_solver_preconditioner_muelu.hpp"
@@ -42,8 +44,20 @@ Core::LinearSolver::IterativeSolver::IterativeSolver(MPI_Comm comm, Teuchos::Par
 
 //----------------------------------------------------------------------------------
 //----------------------------------------------------------------------------------
+void Core::LinearSolver::IterativeSolver::reset()
+{
+  preconditioner_ = nullptr;
+  active_dof_map_ = nullptr;
+  a_ = nullptr;
+  b_ = nullptr;
+  ncall_ = 0;
+  numiters_ = -1;
+}
+
+//----------------------------------------------------------------------------------
+//----------------------------------------------------------------------------------
 void Core::LinearSolver::IterativeSolver::setup(std::shared_ptr<Core::LinAlg::SparseOperator> A,
-    std::shared_ptr<Core::LinAlg::MultiVector<double>> b, const bool refactor, const bool reset,
+    std::shared_ptr<Core::LinAlg::MultiVector<double>> b, const bool refactor,
     std::shared_ptr<Core::LinAlg::LinearSystemProjector> projector)
 {
   if (!params().isSublist("Belos Parameters")) FOUR_C_THROW("Do not have belos parameter list");
@@ -53,7 +67,7 @@ void Core::LinearSolver::IterativeSolver::setup(std::shared_ptr<Core::LinAlg::Sp
     std::cout << "*******************************************************" << std::endl;
 
   const int reuse = belist.get("reuse", 0);
-  const bool create = !allow_reuse_preconditioner(reuse, reset);
+  const bool create = !allow_reuse_preconditioner(reuse);
   if (create)
   {
     ncall_ = 0;
@@ -89,8 +103,11 @@ int Core::LinearSolver::IterativeSolver::solve(Core::LinAlg::MultiVector<double>
 {
   Teuchos::ParameterList& belist = params().sublist("Belos Parameters");
 
+  Teuchos::RCP<Epetra_Operator> a =
+      Teuchos::make_rcp<Core::LinearSolver::EpetraOperatorAdapter>(a_);
+
   auto problem = Teuchos::make_rcp<Belos::LinearProblem<double, BelosVectorType, BelosMatrixType>>(
-      Teuchos::rcpFromRef(a_->epetra_operator()), Teuchos::rcpFromRef(x.get_epetra_multi_vector()),
+      a, Teuchos::rcpFromRef(x.get_epetra_multi_vector()),
       Teuchos::rcpFromRef(b_->get_epetra_multi_vector()));
 
   if (preconditioner_ != nullptr)
@@ -112,7 +129,7 @@ int Core::LinearSolver::IterativeSolver::solve(Core::LinAlg::MultiVector<double>
     Teuchos::ParameterList belosParams;
     Teuchos::updateParametersFromXmlFileAndBroadcast(xmlFileName,
         Teuchos::Ptr<Teuchos::ParameterList>(&belosParams),
-        *Xpetra::toXpetra(Core::Communication::as_epetra_comm(comm_)));
+        *Core::Communication::to_teuchos_comm<int>(comm_));
 
     if (belosParams.isSublist("GMRES"))
     {
@@ -209,8 +226,7 @@ int Core::LinearSolver::IterativeSolver::solve(Core::LinAlg::MultiVector<double>
 
 //----------------------------------------------------------------------------------
 //----------------------------------------------------------------------------------
-bool Core::LinearSolver::IterativeSolver::allow_reuse_preconditioner(
-    const int reuse, const bool reset)
+bool Core::LinearSolver::IterativeSolver::allow_reuse_preconditioner(const int reuse)
 {
   // first, check some parameters with information that has to be updated
   Teuchos::ParameterList& linSysParams = params().sublist("Belos Parameters");
@@ -232,15 +248,6 @@ bool Core::LinearSolver::IterativeSolver::allow_reuse_preconditioner(
   {
     if (Core::Communication::my_mpi_rank(comm_) == 0)
       std::cout << "Recomputation due to linear solver stalling." << std::endl;
-
-    bAllowReuse = false;
-  }
-
-  // 3. check if there's an external reset
-  if (reset)
-  {
-    if (Core::Communication::my_mpi_rank(comm_) == 0)
-      std::cout << "Recomputation due to reset." << std::endl;
 
     bAllowReuse = false;
   }

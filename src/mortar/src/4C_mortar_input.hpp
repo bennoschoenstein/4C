@@ -45,28 +45,12 @@ namespace Mortar
     lagmult_const       ///< element-wise constant interpolation (only for quadratic FE)
   };
 
-  /// Type of mortar coupling search algorithm
-  /// (this enum represents the input file parameter SEARCH_ALGORITHM)
-  enum SearchAlgorithm
-  {
-    search_bfele,      ///< brute force element-based
-    search_binarytree  ///< binary tree element based
-  };
-
   /// Local definition of problemtype to avoid use of globalproblem.H
   enum Problemtype
   {
     poroelast,   ///< poroelasticity problem with mortar
     poroscatra,  ///< poroscatra problem with mortar
     other        ///< other problemtypes
-  };
-
-  /// Type of binary tree update
-  /// (this enum represents the input file parameter BINARYTREE_UPDATETYPE)
-  enum BinaryTreeUpdateType
-  {
-    binarytree_bottom_up,  ///< indicates a bottom-up update of binary tree
-    binarytree_top_down    ///< indicates a top-down update of binary tree
   };
 
   /// Type of mesh relocation
