@@ -1,0 +1,22 @@
+<?xml version="1.0" ?> 
+<!-- 
+# vtk DataFile Version 3.0
+-->
+<VTKFile type="PUnstructuredGrid" version="0.1" byte_order="LittleEndian">
+  <PUnstructuredGrid GhostLevel="0">
+    <PPoints>
+      <PDataArray type="Float64" NumberOfComponents="3"/>
+    </PPoints>
+    <PPointData>
+      <PDataArray type="Float64" Name="GL_strains_xyz" NumberOfComponents="6" format="ascii"/>
+      <PDataArray type="Float64" Name="cauchy_stresses_xyz" NumberOfComponents="6" format="ascii"/>
+      <PDataArray type="Float64" Name="displacement" NumberOfComponents="3" format="ascii"/>
+      <PDataArray type="Int32" Name="element_gid" format="ascii"/>
+      <PDataArray type="Int32" Name="gauss_point" format="ascii"/>
+      <PDataArray type="Float64" Name="gauss_point_volume_current" format="ascii"/>
+      <PDataArray type="Float64" Name="gauss_point_volume_reference" format="ascii"/>
+    </PPointData>
+    <Piece Source="structure-gauss-points-00001-0.vtu"/>
+    <Piece Source="structure-gauss-points-00001-1.vtu"/>
+  </PUnstructuredGrid>
+</VTKFile>
