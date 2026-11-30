@@ -135,6 +135,13 @@ namespace Discret
         return output_stress_strain_gp_volume_weighted_;
       }
 
+      /// whether to write the stress and / or strain data at the Gauss points to a separate output
+      [[nodiscard]] bool output_stress_strain_gauss_points() const
+      {
+        check_init_setup();
+        return output_stress_strain_gauss_points_;
+      }
+
       /// Return output type of Gauss point data
       [[nodiscard]] Solid::GaussPointDataOutputType gauss_point_data_output() const
       {
@@ -205,6 +212,9 @@ namespace Discret
       /// whether to additionally write stress and / or strain data weighted with the Gauss point
       /// volumes
       bool output_stress_strain_gp_volume_weighted_;
+
+      /// whether to write the stress and / or strain data at the Gauss points to a separate output
+      bool output_stress_strain_gauss_points_;
 
       /// Output type of Gauss point data
       Solid::GaussPointDataOutputType gauss_point_data_output_type_;
