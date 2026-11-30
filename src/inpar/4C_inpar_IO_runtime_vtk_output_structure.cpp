@@ -91,6 +91,15 @@ namespace Inpar
                             "for SOLID elements.",
                         .default_value = false}),
 
+                // whether to write the stress / strain data at the Gauss points to a separate file
+                parameter<bool>("STRESS_STRAIN_GAUSS_POINTS",
+                    {.description =
+                            "Write the stress and / or strain at the Gauss points to a separate "
+                            "output with one point per Gauss point, together with the volume of "
+                            "each Gauss point in the reference and in the current configuration. "
+                            "Requires STRESS_STRAIN and is only supported for SOLID elements.",
+                        .default_value = false}),
+
                 // mode to write gauss point data
                 parameter<Solid::GaussPointDataOutputType>("GAUSS_POINT_DATA_OUTPUT_TYPE",
                     {.description = "Where to write gauss point data. (none, projected to nodes, "

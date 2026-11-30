@@ -32,6 +32,7 @@ Discret::Elements::StructureRuntimeOutputParams::StructureRuntimeOutputParams()
       output_node_gid_(false),
       output_stress_strain_(false),
       output_stress_strain_gp_volume_weighted_(false),
+      output_stress_strain_gauss_points_(false),
       gauss_point_data_output_type_(Solid::GaussPointDataOutputType::none)
 {
   // empty constructor
@@ -63,6 +64,8 @@ void Discret::Elements::StructureRuntimeOutputParams::init(
   output_stress_strain_ = IO_vtk_structure_structure_paramslist.get<bool>("STRESS_STRAIN");
   output_stress_strain_gp_volume_weighted_ =
       IO_vtk_structure_structure_paramslist.get<bool>("STRESS_STRAIN_GP_VOLUME_WEIGHTED");
+  output_stress_strain_gauss_points_ =
+      IO_vtk_structure_structure_paramslist.get<bool>("STRESS_STRAIN_GAUSS_POINTS");
   gauss_point_data_output_type_ = Teuchos::getIntegralValue<Solid::GaussPointDataOutputType>(
       IO_vtk_structure_structure_paramslist, "GAUSS_POINT_DATA_OUTPUT_TYPE");
 
@@ -71,6 +74,13 @@ void Discret::Elements::StructureRuntimeOutputParams::init(
     FOUR_C_THROW(
         "STRESS_STRAIN_GP_VOLUME_WEIGHTED writes additional stress / strain data and requires "
         "STRESS_STRAIN to be activated in the same section.");
+  }
+
+  if (output_stress_strain_gauss_points_ and not output_stress_strain_)
+  {
+    FOUR_C_THROW(
+        "STRESS_STRAIN_GAUSS_POINTS writes the stress / strain data at the Gauss points and "
+        "requires STRESS_STRAIN to be activated in the same section.");
   }
 
   if (output_stress_strain_)
