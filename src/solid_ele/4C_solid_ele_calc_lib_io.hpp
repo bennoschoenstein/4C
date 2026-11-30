@@ -15,6 +15,7 @@
 #include "4C_fem_general_utils_gauss_point_extrapolation.hpp"
 #include "4C_linalg_fixedsizematrix.hpp"
 #include "4C_linalg_fixedsizematrix_voigt_notation.hpp"
+#include "4C_linalg_tensor_generators.hpp"
 #include "4C_solid_ele_calc_lib.hpp"
 #include "4C_solid_ele_utils.hpp"
 #include "4C_structure_new_gauss_point_data_output_manager.hpp"
@@ -22,6 +23,8 @@
 #include "4C_utils_parameter_list.fwd.hpp"
 
 #include <Teuchos_StandardParameterEntryValidators.hpp>
+
+#include <cmath>
 
 FOUR_C_NAMESPACE_OPEN
 
@@ -366,9 +369,14 @@ namespace Discret::Elements
     {
       if (element_properties.plane_assumption == PlaneAssumption::plane_stress)
       {
-        // The thickness stretch F_zz is not stored, see assemble_stress_type_to_matrix_row().
-        current_volume *= compute_deformation_gradient_from_gl_strains(
-            stress.defgrd_3d_, stress.gl_strain_3d_)(2, 2);
+        // The deformation gradient above is two-dimensional. The out-of-plane part of the volume
+        // change follows from the right Cauchy-Green tensor C as sqrt(det(C_3D) / det(C_2D)).
+        // Without out-of-plane shear, this is the thickness stretch.
+        const Core::LinAlg::SymmetricTensor<double, 3, 3> cauchy_green =
+            2 * stress.gl_strain_3d_ + Core::LinAlg::TensorGenerators::identity<double, 3, 3>;
+        const double det_cauchy_green_in_plane =
+            cauchy_green(0, 0) * cauchy_green(1, 1) - cauchy_green(0, 1) * cauchy_green(0, 1);
+        current_volume *= std::sqrt(Core::LinAlg::det(cauchy_green) / det_cauchy_green_in_plane);
       }
     }
 
