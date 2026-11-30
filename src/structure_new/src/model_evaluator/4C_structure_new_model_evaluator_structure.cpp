@@ -17,6 +17,7 @@
 #include "4C_io.hpp"
 #include "4C_io_discretization_visualization_writer_mesh.hpp"
 #include "4C_io_pstream.hpp"
+#include "4C_io_visualization_manager.hpp"
 #include "4C_io_visualization_parameters.hpp"
 #include "4C_linalg_serialdensevector.hpp"
 #include "4C_linalg_sparsematrix.hpp"
@@ -44,6 +45,23 @@
 #include <vector>
 
 FOUR_C_NAMESPACE_OPEN
+
+namespace
+{
+  //! name of the stress field in the output of the Gauss points
+  std::string gauss_point_stress_name(const Solid::StressType stress_type)
+  {
+    return stress_type == Solid::stress_cauchy ? "cauchy_stresses_xyz" : "2PK_stresses_xyz";
+  }
+
+  //! name of the strain field in the output of the Gauss points
+  std::string gauss_point_strain_name(const Solid::StrainType strain_type)
+  {
+    if (strain_type == Solid::strain_ea) return "EA_strains_xyz";
+    if (strain_type == Solid::strain_log) return "LOG_strains_xyz";
+    return "GL_strains_xyz";
+  }
+}  // namespace
 
 /*----------------------------------------------------------------------------*
  *----------------------------------------------------------------------------*/
@@ -629,6 +647,29 @@ void Solid::ModelEvaluator::Structure::init_output_runtime_structure()
   {
     init_output_runtime_structure_gauss_point_data();
   }
+
+  // Output of the stress / strain data at the Gauss points with one point per Gauss point
+  if (global_in_output()
+          .get_runtime_output_params()
+          ->get_structure_params()
+          ->output_stress_strain_gauss_points())
+  {
+    gauss_point_visualization_manager_ = std::make_shared<Core::IO::VisualizationManager>(
+        visualization_params_, discret().get_comm(), "structure-gauss-points");
+
+    auto& visualization_data = gauss_point_visualization_manager_->get_visualization_data();
+    visualization_data.register_point_data<double>("displacement", 3);
+    visualization_data.register_point_data<double>("gauss_point_volume_reference", 1);
+    visualization_data.register_point_data<double>("gauss_point_volume_current", 1);
+    visualization_data.register_point_data<int>("element_gid", 1);
+    visualization_data.register_point_data<int>("gauss_point", 1);
+    if (global_in_output().get_stress_output_type() != Solid::stress_none)
+      visualization_data.register_point_data<double>(
+          gauss_point_stress_name(global_in_output().get_stress_output_type()), 6);
+    if (global_in_output().get_strain_output_type() != Solid::strain_none)
+      visualization_data.register_point_data<double>(
+          gauss_point_strain_name(global_in_output().get_strain_output_type()), 6);
+  }
 }
 
 void Solid::ModelEvaluator::Structure::init_output_runtime_structure_gauss_point_data()
@@ -933,6 +974,8 @@ void Solid::ModelEvaluator::Structure::write_output_runtime_structure(
 
   // finalize everything and write all required files to filesystem
   vtu_writer_ptr_->write_to_disk(time, timestep_number);
+  if (gauss_point_visualization_manager_ != nullptr)
+    gauss_point_visualization_manager_->write_to_disk(time, timestep_number);
 }
 
 /*----------------------------------------------------------------------------*
@@ -1063,9 +1106,15 @@ void Solid::ModelEvaluator::Structure::output_runtime_structure_postprocess_stre
   // (column 1) configuration. They are only available if the volume-weighted output is on.
   constexpr int reference_configuration = 0;
   constexpr int current_configuration = 1;
-  const bool output_gp_volume_weighted = eval_data().get_gauss_point_volume_data() != nullptr;
+  const bool gp_volume_data_available = eval_data().get_gauss_point_volume_data() != nullptr;
+  const bool output_gp_volume_weighted =
+      gp_volume_data_available and global_in_output()
+                                       .get_runtime_output_params()
+                                       ->get_structure_params()
+                                       ->output_stress_strain_gp_volume_weighted();
+  const bool output_gauss_points = gauss_point_visualization_manager_ != nullptr;
   std::map<int, Core::LinAlg::SerialDenseMatrix> gp_volume_data{};
-  if (output_gp_volume_weighted)
+  if (gp_volume_data_available)
   {
     Core::Communication::UnpackBuffer buffer(*eval_data().get_gauss_point_volume_data());
     while (!buffer.at_end())
@@ -1076,18 +1125,87 @@ void Solid::ModelEvaluator::Structure::output_runtime_structure_postprocess_stre
     }
   }
 
+  auto get_gauss_point_data =
+      [&](const Core::Elements::Element& ele) -> const Core::LinAlg::SerialDenseMatrix&
+  {
+    const auto data = gp_volume_data.find(ele.id());
+    FOUR_C_ASSERT_ALWAYS(data != gp_volume_data.end(),
+        "Element {} does not provide the volumes of its Gauss points. "
+        "STRESS_STRAIN_GP_VOLUME_WEIGHTED and STRESS_STRAIN_GAUSS_POINTS are only supported for "
+        "SOLID elements.",
+        ele.id() + 1);
+    return data->second;
+  };
+
   auto get_gauss_point_volumes = [&](const Core::Elements::Element& ele, const int configuration)
   {
-    const auto volumes = gp_volume_data.find(ele.id());
-    FOUR_C_ASSERT_ALWAYS(volumes != gp_volume_data.end(),
-        "Element {} does not provide the volumes of its Gauss points. "
-        "STRESS_STRAIN_GP_VOLUME_WEIGHTED is only supported for SOLID elements.",
-        ele.id() + 1);
-
-    std::vector<double> gp_volumes(volumes->second.num_rows());
-    for (int gp = 0; gp < volumes->second.num_rows(); ++gp)
-      gp_volumes[gp] = volumes->second(gp, configuration);
+    const Core::LinAlg::SerialDenseMatrix& data = get_gauss_point_data(ele);
+    std::vector<double> gp_volumes(data.num_rows());
+    for (int gp = 0; gp < data.num_rows(); ++gp) gp_volumes[gp] = data(gp, configuration);
     return gp_volumes;
+  };
+
+  // Output of the Gauss points: one point per Gauss point with its reference position (columns
+  // 2 to 4 of the Gauss point data), displacement (columns 5 to 7) and volumes.
+  if (output_gauss_points)
+  {
+    auto& visualization_data = gauss_point_visualization_manager_->get_visualization_data();
+    visualization_data.clear_data();
+    std::vector<double>& point_coordinates = visualization_data.get_point_coordinates();
+    std::vector<uint8_t>& cell_types = visualization_data.get_cell_types();
+    std::vector<int32_t>& cell_offsets = visualization_data.get_cell_offsets();
+    std::vector<double>& displacement = visualization_data.get_point_data<double>("displacement");
+    std::vector<double>& volume_reference =
+        visualization_data.get_point_data<double>("gauss_point_volume_reference");
+    std::vector<double>& volume_current =
+        visualization_data.get_point_data<double>("gauss_point_volume_current");
+    std::vector<int>& element_gid = visualization_data.get_point_data<int>("element_gid");
+    std::vector<int>& gauss_point = visualization_data.get_point_data<int>("gauss_point");
+
+    for (int lid = 0; lid < discret().element_row_map()->num_my_elements(); ++lid)
+    {
+      const Core::Elements::Element& ele = *discret().l_row_element(lid);
+      if (!do_postprocessing_on_element(ele)) continue;
+
+      const Core::LinAlg::SerialDenseMatrix& data = get_gauss_point_data(ele);
+      for (int gp = 0; gp < data.num_rows(); ++gp)
+      {
+        for (int d = 0; d < 3; ++d)
+        {
+          point_coordinates.push_back(data(gp, 2 + d));
+          displacement.push_back(data(gp, 5 + d));
+        }
+        volume_reference.push_back(data(gp, reference_configuration));
+        volume_current.push_back(data(gp, current_configuration));
+        element_gid.push_back(ele.id());
+        gauss_point.push_back(gp);
+
+        // each Gauss point is a cell of type vertex (VTK cell type 1)
+        cell_types.push_back(1);
+        cell_offsets.push_back(static_cast<int32_t>(cell_types.size()));
+      }
+    }
+  }
+
+  // Append the stress or strain of all Gauss points in the order of the points above.
+  auto append_gauss_point_quantity =
+      [&](const std::string& name,
+          const std::map<int, std::shared_ptr<Core::LinAlg::SerialDenseMatrix>>& map_data)
+  {
+    std::vector<double>& point_data =
+        gauss_point_visualization_manager_->get_visualization_data().get_point_data<double>(name);
+    for (int lid = 0; lid < discret().element_row_map()->num_my_elements(); ++lid)
+    {
+      const Core::Elements::Element& ele = *discret().l_row_element(lid);
+      if (!do_postprocessing_on_element(ele)) continue;
+
+      const Core::LinAlg::SerialDenseMatrix& quantity = *map_data.at(ele.id());
+      FOUR_C_ASSERT_ALWAYS(quantity.num_rows() == get_gauss_point_data(ele).num_rows(),
+          "Element {} provides {} at {} Gauss points, but the volumes of {} Gauss points.",
+          ele.id() + 1, name, quantity.num_rows(), get_gauss_point_data(ele).num_rows());
+      for (int gp = 0; gp < quantity.num_rows(); ++gp)
+        for (int i = 0; i < quantity.num_cols(); ++i) point_data.push_back(quantity(gp, i));
+    }
   };
 
   auto evaluate_gauss_point_data = [&](const std::vector<char>& raw_data)
@@ -1173,6 +1291,10 @@ void Solid::ModelEvaluator::Structure::output_runtime_structure_postprocess_stre
     postprocess_gauss_point_data_to_element_center(
         gp_stress_data, *eval_data().get_stress_data_element_postprocessed());
 
+    if (output_gauss_points)
+      append_gauss_point_quantity(
+          gauss_point_stress_name(global_in_output().get_stress_output_type()), gp_stress_data);
+
     if (output_gp_volume_weighted)
     {
       // The Cauchy stress refers to the current configuration, the 2nd Piola-Kirchhoff stress to
@@ -1206,6 +1328,10 @@ void Solid::ModelEvaluator::Structure::output_runtime_structure_postprocess_stre
 
     postprocess_gauss_point_data_to_element_center(
         gp_strain_data, *eval_data().get_strain_data_element_postprocessed());
+
+    if (output_gauss_points)
+      append_gauss_point_quantity(
+          gauss_point_strain_name(global_in_output().get_strain_output_type()), gp_strain_data);
 
     if (output_gp_volume_weighted)
     {

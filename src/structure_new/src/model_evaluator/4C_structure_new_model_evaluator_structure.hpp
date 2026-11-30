@@ -25,7 +25,8 @@ FOUR_C_NAMESPACE_OPEN
 namespace Core::IO
 {
   class DiscretizationVisualizationWriterMesh;
-}
+  class VisualizationManager;
+}  // namespace Core::IO
 class BeamDiscretizationRuntimeOutputWriter;
 
 namespace Core::LinAlg
@@ -546,6 +547,9 @@ namespace Solid
       Core::IO::VisualizationParameters visualization_params_;
 
       std::shared_ptr<Core::IO::DiscretizationVisualizationWriterMesh> vtu_writer_ptr_;
+
+      //! writer for the stress / strain data at the Gauss points (one point per Gauss point)
+      std::shared_ptr<Core::IO::VisualizationManager> gauss_point_visualization_manager_;
 
       //! @name Element data of the runtime output weighted with the Gauss point volumes
       //! @{
