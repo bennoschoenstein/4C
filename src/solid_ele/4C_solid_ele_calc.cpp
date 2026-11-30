@@ -416,7 +416,8 @@ template <Core::FE::CellType celltype, typename ElementFormulation>
 void Discret::Elements::SolidEleCalc<celltype, ElementFormulation>::calculate_stress(
     const Core::Elements::Element& ele, Mat::So3Material& solid_material, const StressIO& stressIO,
     const StrainIO& strainIO, const Core::FE::Discretization& discretization,
-    const std::vector<int>& lm, Teuchos::ParameterList& params)
+    const std::vector<int>& lm, Teuchos::ParameterList& params,
+    const GaussPointVolumeIO& gauss_point_volume_io)
 {
   std::vector<char>& serialized_stress_data = stressIO.mutable_data;
   std::vector<char>& serialized_strain_data = strainIO.mutable_data;
@@ -425,6 +426,14 @@ void Discret::Elements::SolidEleCalc<celltype, ElementFormulation>::calculate_st
       stiffness_matrix_integration_.num_points(), num_str_for_output);
   Core::LinAlg::SerialDenseMatrix strain_data(
       stiffness_matrix_integration_.num_points(), num_str_for_output);
+
+  // Volume of each Gauss point in the reference (column 0) and in the current (column 1)
+  // configuration. For linear kinematics, both columns hold the reference volume.
+  const bool write_gauss_point_volumes = gauss_point_volume_io.mutable_data != nullptr;
+  constexpr bool is_linear_kinematics =
+      std::is_same_v<ElementFormulation, DisplacementBasedLinearKinematicsFormulation<celltype>>;
+  Core::LinAlg::SerialDenseMatrix gauss_point_volume_data(
+      write_gauss_point_volumes ? stiffness_matrix_integration_.num_points() : 0, 2);
 
   const ElementNodes<celltype> nodal_coordinates =
       evaluate_element_nodes<celltype>(ele, discretization, lm);
@@ -467,11 +476,23 @@ void Discret::Elements::SolidEleCalc<celltype, ElementFormulation>::calculate_st
                   deformation_gradient, strainIO.type, strain_data, gp);
               assemble_stress_type_to_matrix_row(element_properties_, deformation_gradient, stress,
                   stressIO.type, stress_data, gp);
+
+              if (write_gauss_point_volumes)
+              {
+                gauss_point_volume_data(gp, 0) = integration_factor;
+                gauss_point_volume_data(gp, 1) =
+                    is_linear_kinematics
+                        ? integration_factor
+                        : evaluate_current_gauss_point_volume(element_properties_, jacobian_mapping,
+                              nodal_coordinates, stress, integration_factor);
+              }
             });
       });
 
   serialize(stress_data, serialized_stress_data);
   serialize(strain_data, serialized_strain_data);
+  if (write_gauss_point_volumes)
+    serialize(ele.id(), gauss_point_volume_data, *gauss_point_volume_io.mutable_data);
 }
 
 template <Core::FE::CellType celltype, typename ElementFormulation>
