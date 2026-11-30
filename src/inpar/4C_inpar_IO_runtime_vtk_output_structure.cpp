@@ -87,7 +87,8 @@ namespace Inpar
                             "Additionally write the element stress and / or strain as the average "
                             "of the Gauss point values weighted with the volume of each Gauss "
                             "point, together with the element volume in the reference and in the "
-                            "current configuration. Requires STRESS_STRAIN.",
+                            "current configuration. Requires STRESS_STRAIN and is only supported "
+                            "for SOLID elements.",
                         .default_value = false}),
 
                 // mode to write gauss point data
