@@ -10,6 +10,8 @@
 #include "4C_fem_general_utils_gauss_point_postprocess.hpp"
 
 #include "4C_linalg_serialdensematrix.hpp"
+#include "4C_unittest_utils_assertions_test.hpp"
+#include "4C_utils_exceptions.hpp"
 
 #include <array>
 #include <vector>
@@ -59,5 +61,23 @@ namespace
     ASSERT_EQ(weighted_average.size(), 2);
     EXPECT_NEAR(weighted_average[0], 2.0, 1e-14);
     EXPECT_NEAR(weighted_average[1], 20.0, 1e-14);
+  }
+
+  TEST(GaussPointPostprocessTest, WeightedAverageThrowsForWrongNumberOfWeights)
+  {
+    const std::vector<double> gp_weights = {1.0, 1.0, 1.0};
+
+    FOUR_C_EXPECT_THROW_WITH_MESSAGE(Core::FE::evaluate_weighted_average_of_gauss_point_quantity(
+                                         make_gauss_point_data(), gp_weights),
+        Core::Exception, "Got data at 4 Gauss points, but 3 weights.");
+  }
+
+  TEST(GaussPointPostprocessTest, WeightedAverageThrowsForVanishingWeights)
+  {
+    const std::vector<double> gp_weights = {0.0, 0.0, 0.0, 0.0};
+
+    FOUR_C_EXPECT_THROW_WITH_MESSAGE(Core::FE::evaluate_weighted_average_of_gauss_point_quantity(
+                                         make_gauss_point_data(), gp_weights),
+        Core::Exception, "The sum of the Gauss point weights must be positive");
   }
 }  // namespace
